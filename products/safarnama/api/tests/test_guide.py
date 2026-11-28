@@ -177,3 +177,32 @@ def test_one_odd_label_never_throws_away_the_guide():
     assert d.stay[0].tiers[0].tier == "premium"
     assert [(t.type, t.per) for t in d.things] == [("culture", "group"), ("adventure", "person"), ("culture", "free")]
     assert d.around[0].per == "trip"
+
+
+class FlakyTools(Tools):
+    """A map service that's busy for the first guide, then answers."""
+
+    def __init__(self):
+        self.down = True
+
+    async def geocode_place(self, query, near):
+        return None if self.down else await super().geocode_place(query, near)
+
+
+def test_places_missed_while_the_map_was_busy_are_pinned_on_the_next_visit(settings):
+    llm, tools = LLM(), FlakyTools()
+    app = create_app(settings, llm_factory=lambda _: llm, tools=tools)
+    with TestClient(app) as c:
+        h = owner(c)
+        trip = c.post("/api/trips", json={"destinations": [{"name": "Lisbon", "days": 2}], "start_date": "2030-05-01"},
+                      headers=h).json()  # fmt: skip
+        t = f"/api/trips/{trip['id']}"
+        g = c.post(f"{t}/guide", json={}, headers=h).json()["guide"]
+        food = g["destinations"][0]["food"][0]
+        assert food["where"] == "" and food["lat"] is None  # not named while unchecked
+        tools.down = False
+        g = c.get(f"{t}/guide", headers=h).json()["guide"]
+        food = g["destinations"][0]["food"][0]
+        assert food["where"] == "Pastéis de Belém" and food["lat"] is not None and g["repairs"] == 1
+        assert any(x["lat"] is not None for x in g["destinations"][0]["things"])
+        assert c.get(f"{t}/guide", headers=h).json()["guide"]["repairs"] == 1  # nothing left to repair

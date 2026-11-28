@@ -384,28 +384,33 @@ class GuideMixin:
         self._save_trip(trip, {"guide": data}, bump=False)  # type: ignore[attr-defined]
         return data
 
-    async def _check_places(self, trip: dict[str, Any], data: dict[str, Any]) -> None:
-        """Pin every named place on the map near its destination. Unfound eateries lose their name; unfound things
-        to do keep no pin."""
+    async def _check_places(self, trip: dict[str, Any], data: dict[str, Any], only_missing: bool = False) -> None:
+        """Pin every named place on the map near its destination. An eatery the map can't find isn't named (its name
+        is kept aside, unshown, for a later check); a thing to do it can't find keeps no pin. `only_missing` checks
+        just the places without a pin (a second try after the free map service was busy)."""
         dests = {str(d.get("name", "")).lower(): d for d in trip.get("destinations") or [trip.get("city") or {}]}
         jobs = []
-        for g in data["destinations"]:
-            d = dests.get(g["destination"].lower()) or next(iter(dests.values()), {})
+        for i, g in enumerate(data["destinations"]):
+            d = dests.get(g["destination"].lower()) or guide_for(
+                {"destinations": list(dests.values())}, g["destination"], i
+            )
             if d.get("lat") is None:
                 continue
             near, town = (d["lat"], d["lng"]), d.get("name", "")
             for item in g["food"]:
-                if item["where"]:
-                    item["where"] = place_name(item["where"])
-                    jobs.append((item, stops.place_queries(item["where"], None, town)[:3], near, True))
+                name = place_name(item.get("where") or item.get("where_unchecked") or "")
+                if name and not (only_missing and item.get("lat") is not None):
+                    jobs.append((item, stops.place_queries(name, None, town)[:3], near, name))
             for item in g["things"]:
+                if only_missing and item.get("lat") is not None:
+                    continue
                 queries = stops.place_queries(place_name(item["where"]) or item["name"], None, town)[:3]
                 queries += [q for q in stops.place_queries(item["name"], None, town)[:2] if q not in queries]
-                jobs.append((item, queries, near, False))
+                jobs.append((item, queries, near, None))
 
         sem = asyncio.Semaphore(4)
 
-        async def one(item: dict[str, Any], queries: list[str], near: tuple[float, float], business: bool) -> None:
+        async def one(item: dict[str, Any], queries: list[str], near: tuple[float, float], eatery: str | None) -> None:
             hit = None
             async with sem:
                 for query in queries:
@@ -417,12 +422,36 @@ class GuideMixin:
                         break
             if hit and hit.get("lat") is not None:
                 item.update({"lat": hit["lat"], "lng": hit["lng"]})
-            elif business:
-                item["where"] = ""  # never name an eatery the map doesn't know
+                if eatery:
+                    item["where"] = eatery
+                    item.pop("where_unchecked", None)
+            elif eatery:
+                item.update({"where": "", "where_unchecked": eatery})  # never name an eatery the map doesn't know
             item.setdefault("lat", None)
             item.setdefault("lng", None)
 
         await asyncio.gather(*(one(*j) for j in jobs))
+        places = [
+            x
+            for g in data["destinations"]
+            for x in [*g["food"], *g["things"]]
+            if x.get("where") or x.get("where_unchecked") or "name" in x
+        ]
+        data["unpinned"] = sum(1 for x in places if x.get("lat") is None)
+
+    async def repair_guide(self, trip: dict[str, Any]) -> dict[str, Any] | None:
+        """A guide made while the free map service was busy has most places unpinned: check those again, at most twice
+        (on the next visits), and keep what's found. Returns the updated guide, or None when nothing needed doing."""
+        g = trip.get("guide")
+        if not g or g.get("repairs", 0) >= 2:
+            return None
+        total = sum(len(x["food"]) + len(x["things"]) for x in g.get("destinations") or [])
+        if not total or g.get("unpinned", 0) < max(3, total // 2):
+            return None
+        data = {**g, "repairs": g.get("repairs", 0) + 1}
+        await self._check_places(trip, data, only_missing=True)
+        self._save_trip(trip, {"guide": data}, bump=False)  # type: ignore[attr-defined]
+        return data
 
     async def add_from_guide(self, trip: dict[str, Any], kind: str, dest: int, index: int, day: int) -> dict[str, Any]:
         """Put a thing to do (or a food place) from the guide into a day, after its last stop, keeping its usual cost."""
