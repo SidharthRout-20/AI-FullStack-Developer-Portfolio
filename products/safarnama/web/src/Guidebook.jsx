@@ -49,6 +49,10 @@ function useGuide(api, trip, canMake) {
     try {
       const r = await api.makeGuide({ ...(origin ? { origin } : {}), refresh })
       setState({ guide: r.guide, estimate: r.estimate, live: r.live, status: 'ready', error: null })
+      // The free map service was busy while the guide was written: the server re-checks the missing places when the
+      // guide is next read, so read it once more shortly.
+      if ((r.guide?.unpinned ?? 0) >= 3)
+        window.setTimeout(() => void api.guide().then((x) => setState((s) => ({ ...s, guide: x.guide, estimate: x.estimate, live: x.live }))).catch(() => {}), 15_000)
     } catch (e) {
       setState((s) => ({ ...s, status: 'error', error: errorText(e) }))
     }

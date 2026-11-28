@@ -619,11 +619,18 @@ def _live(svc: TripService) -> dict[str, Any]:
 
 
 @router.get("/{trip_id}/guide")
-def get_guide(trip_id: str, svc: Trips, w: Caller) -> dict[str, Any]:
-    """The trip's guide (stays, food, things to do, getting around and there) with what the trip will likely cost."""
-    trip, role = access(svc, trip_id, w, "member")
+async def get_guide(trip_id: str, svc: Trips, w: Caller) -> dict[str, Any]:
+    """The trip's guide (stays, food, things to do, getting around and there) with what the trip will likely cost.
+    A guide made while the map service was busy gets its missing pins checked again here."""
+    trip, _ = access(svc, trip_id, w, "member")
     if not trip.get("guide"):
         raise HTTPException(404, "No guide yet.")
+    try:
+        repaired = await svc.repair_guide(trip)
+    except Exception:  # noqa: BLE001 - the guide as it is still works; the next visit tries again
+        repaired = None
+    if repaired is not None:
+        trip = {**trip, "guide": repaired}
     return {"guide": trip["guide"], "estimate": trip_guide.estimates(trip), "live": _live(svc)}
 
 

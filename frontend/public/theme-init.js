@@ -15,6 +15,10 @@
   root.style.colorScheme = theme
   var skin = 'showcase'
   try {
+    // A shared link can choose the space: …?skin=personal opens "Off the clock" (and is remembered), ?skin=showcase
+    // the Studio. Only these two values are read.
+    var asked = new URLSearchParams(window.location.search).get('skin')
+    if (asked === 'personal' || asked === 'showcase') localStorage.setItem('site-skin', asked)
     skin = localStorage.getItem('site-skin') === 'personal' ? 'personal' : 'showcase'
   } catch (e) {
     /* storage blocked: default skin */
