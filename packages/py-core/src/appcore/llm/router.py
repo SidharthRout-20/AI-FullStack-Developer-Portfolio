@@ -102,6 +102,37 @@ class RouterResult:
     raw: Any = None  # transcription result object
 
 
+# Where a finished call's metadata goes (the app's durable call log), set once by the app: `set_call_sink(fn)`.
+_SINK: Callable[[dict[str, Any]], None] | None = None
+
+
+def set_call_sink(sink: Callable[[dict[str, Any]], None] | None) -> None:
+    """Every router reports each finished model call here: product, feature, model, latency, tokens and how it ended.
+    Never the prompt or the answer. The sink must be quick and must not raise (errors are swallowed)."""
+    global _SINK
+    _SINK = sink
+
+
+def report_call(record: dict[str, Any]) -> None:
+    """For model calls made outside the router (the paid provider): same call log, same fields as call_record."""
+    if _SINK is None:
+        return
+    try:
+        _SINK(record)
+    except Exception:  # noqa: BLE001
+        logger.info("LLM router: call log write failed")
+
+
+def call_record(d: RoutingDecision) -> dict[str, Any]:
+    """One model call, as the call log keeps it: metadata only."""
+    return {
+        "at": d.at, "product": d.product, "feature": d.feature, "model": d.final_model or d.selected,
+        "outcome": d.outcome, "error": d.error, "fallback": d.fallback, "attempts": len(d.attempts),
+        "latency_ms": d.latency_ms, "input_tokens": d.input_tokens, "output_tokens": d.output_tokens,
+        "estimated": d.usage_estimated, "complexity": d.classification.get("complexity"),
+    }  # fmt: skip
+
+
 def _iso() -> str:
     import datetime as dt
 
@@ -344,6 +375,15 @@ class LLMRouter:
     def _backoff(self, attempt: int) -> float:
         return min(8.0, self.settings.llm_router_backoff_s * (2**attempt))
 
+    @staticmethod
+    def _emit(d: RoutingDecision) -> None:
+        if _SINK is None:
+            return
+        try:
+            _SINK(call_record(d))
+        except Exception:  # noqa: BLE001 - the call log must never break a model call
+            logger.info("LLM router: call log write failed")
+
     async def _run(
         self,
         req: LLMRequest,
@@ -416,6 +456,8 @@ class LLMRouter:
                 quota_only = False
                 if err.kind in ("auth", "bad_request"):
                     d.outcome, d.error = "error", err.kind
+                    d.latency_ms = round((self.clock() - started) * 1000)
+                    self._emit(d)
                     raise RouterError(
                         "Groq rejected the API key. Check GROQ_API_KEY on the server."
                         if err.kind == "auth"
@@ -469,6 +511,7 @@ class LLMRouter:
                 f"({cls.complexity.name.lower()}, ~{cls.est_input_tokens} input tokens). Reduce the request size or "
                 "try again later. No paid provider is used as a fallback."
             )
+        self._emit(d)
         raise NoCompatibleModelError(msg, retry_after=retry_hint, quota=only_quota)
 
     def record_usage(
@@ -483,6 +526,7 @@ class LLMRouter:
         self.usage[f"{key}|output_tokens"] += d.output_tokens
         if d.fallback:
             self.usage[f"{key}|fallbacks"] += 1
+        self._emit(d)
 
     async def execute_request(self, req: LLMRequest) -> RouterResult:
         async def call(spec: ModelSpec, cls: Classification) -> ChatResult:
@@ -528,6 +572,7 @@ class LLMRouter:
                 yield chunk
         except ProviderError as exc:
             d.outcome, d.error = "stream_interrupted", exc.kind
+            self._emit(d)
             raise RouterError("The model's answer was interrupted. Please try again.") from None
         self.record_usage(
             d, handle.usage.get("input_tokens"), handle.usage.get("output_tokens"),

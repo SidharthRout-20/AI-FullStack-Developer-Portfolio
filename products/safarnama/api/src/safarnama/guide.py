@@ -361,6 +361,42 @@ def guide_prompt(trip: dict[str, Any], origin: str | None, currency: str, today:
     return "\n".join(lines)
 
 
+def _queries(place: str, name: str | None, town: str) -> list[str]:
+    """Map searches for a guide place, fewest first: the bare name (the map search is limited to the area around the
+    destination), then "name, town" forms, then the activity's own name. Each extra search is another request to a
+    free service that throttles busy hosts, so the list stays short."""
+    out = [q for q in [stops.core_name(place), *stops.place_queries(place, None, town)[:2]] if q]
+    if name and name != place:
+        out += [q for q in [stops.core_name(name), *stops.place_queries(name, None, town)[:1]] if q]
+    return list(dict.fromkeys(q for q in out if len(q) >= 4))[:4]
+
+
+# What the guide never suggests, whatever the model wrote (the prompt asks too, but a prompt is not a guarantee):
+# riding or bathing elephants, animal shows and performances, snake charmers, dancing bears, tiger selfies or petting.
+# Jeep and boat wildlife safaris are fine; camel rides are left to the prompt's "for show" rule.
+_EXPLOITS = re.compile(
+    r"\belephant\s*(?:-\s*)?(?:rides?|riding|safaris?|back|bath(?:ing)?|village|show|parade|painting|interaction)\b"
+    r"|\bri(?:de|ding)\s+(?:on\s+)?(?:an?\s+|the\s+)?elephants?\b"
+    r"|\b(?:snake\s+charm\w*|monkey\s+shows?|dancing\s+bears?|bear\s+dance|dolphin\s+shows?|swim(?:ming)?\s+with\s+dolphins"
+    r"|tiger\s+(?:selfies?|petting|temple)|animal\s+(?:shows?|performances?|circus))\b",
+    re.I,
+)
+
+
+def humane(data: dict[str, Any]) -> int:
+    """Drop the things to do that exploit animals from a freshly written guide (in place). Returns how many went."""
+    gone = 0
+    for g in data.get("destinations") or []:
+        keep = [
+            t
+            for t in g.get("things") or []
+            if not _EXPLOITS.search(" ".join(str(t.get(k) or "") for k in ("name", "what", "where")))
+        ]
+        gone += len(g.get("things") or []) - len(keep)
+        g["things"] = keep
+    return gone
+
+
 class GuideMixin:
     """Mixed into TripService: expects `db`, `tools`, `get_llm`, `_save_trip`."""
 
@@ -376,6 +412,8 @@ class GuideMixin:
             limit_s=90, task="tripweaver.guide",
         )  # fmt: skip
         data = raw.model_dump(mode="json")
+        if dropped := humane(data):
+            logger.info("guide: dropped %d animal attraction(s) the model suggested", dropped)
         planned = {a["id"] for d in trip.get("days") or [] for a in d.get("activities") or []}
         data["stop_costs"] = [c for c in data["stop_costs"] if c["id"] in planned]
         await self._check_places(trip, data)
@@ -400,27 +438,39 @@ class GuideMixin:
             for item in g["food"]:
                 name = place_name(item.get("where") or item.get("where_unchecked") or "")
                 if name and not (only_missing and item.get("lat") is not None):
-                    jobs.append((item, stops.place_queries(name, None, town)[:3], near, name))
+                    jobs.append((item, _queries(name, None, town), near, name, town))
             for item in g["things"]:
                 if only_missing and item.get("lat") is not None:
                     continue
-                queries = stops.place_queries(place_name(item["where"]) or item["name"], None, town)[:3]
-                queries += [q for q in stops.place_queries(item["name"], None, town)[:2] if q not in queries]
-                jobs.append((item, queries, near, None))
+                jobs.append((item, _queries(place_name(item["where"]) or item["name"], item["name"], town), near, None,
+                             town))  # fmt: skip
 
         sem = asyncio.Semaphore(4)
 
-        async def one(item: dict[str, Any], queries: list[str], near: tuple[float, float], eatery: str | None) -> None:
+        async def one(
+            item: dict[str, Any], queries: list[str], near: tuple[float, float], eatery: str | None, town: str
+        ) -> None:
+            def fits(got: dict[str, Any] | None) -> bool:
+                """The map's answer is this place: an eatery by its name (never another business's pin); a thing to
+                do sharing a place word with it (a railway line "near the rapids" is no pin for rafting)."""
+                if not got or got.get("lat") is None:
+                    return False
+                found = got.get("name") or got.get("label")
+                if eatery:
+                    return stops.same_place(eatery, found)
+                return stops.related(found, item.get("where"), item.get("name"), town=town)
+
             hit = None
             async with sem:
                 for query in queries:
                     try:
-                        hit = await self.tools.geocode_place(query, near)  # type: ignore[attr-defined]
+                        got = await self.tools.geocode_place(query, near)  # type: ignore[attr-defined]
                     except Exception:  # noqa: BLE001 - a map lookup that fails just means no pin
-                        hit = None
-                    if hit and hit.get("lat") is not None:
+                        got = None
+                    if fits(got):
+                        hit = got
                         break
-            if hit and hit.get("lat") is not None:
+            if hit:
                 item.update({"lat": hit["lat"], "lng": hit["lng"]})
                 if eatery:
                     item["where"] = eatery
@@ -489,9 +539,13 @@ class GuideMixin:
 
 
 def estimates(trip: dict[str, Any]) -> dict[str, Any] | None:
-    """The trip's likely cost at each stay level, and the level the budget points to."""
+    """The trip's likely cost at each stay level; the level the trip is planned around ("chosen": the one its owner
+    picked, saved on the trip, else the one the budget points to, which is also given as "suggested")."""
     g = trip.get("guide")
     if not g:
         return None
     best = estimate(trip, g)
-    return {"chosen": best["tier"], "levels": {t: estimate(trip, g, t) for t in best["levels"]}}
+    levels = {t: estimate(trip, g, t) for t in best["levels"]}
+    picked = trip.get("stay_level")
+    return {"chosen": picked if picked in levels else best["tier"], "suggested": best["tier"],
+            "picked": picked in levels, "levels": levels}  # fmt: skip

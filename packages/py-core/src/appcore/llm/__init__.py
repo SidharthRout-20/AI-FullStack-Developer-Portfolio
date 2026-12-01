@@ -12,14 +12,14 @@ from collections.abc import AsyncIterator, Sequence
 from typing import TYPE_CHECKING, Any
 
 from appcore.llm.classify import TASKS, Complexity, LLMRequest, classify_request
-from appcore.llm.router import LLMRouter, NoCompatibleModelError, RouterError, RouterResult
+from appcore.llm.router import LLMRouter, NoCompatibleModelError, RouterError, RouterResult, set_call_sink
 
 if TYPE_CHECKING:
     from appcore.settings import CoreSettings as Settings
 
 __all__ = [
     "TASKS", "Complexity", "LLMRequest", "LLMRouter", "NoCompatibleModelError", "RoutedLLM", "RouterError",
-    "RouterResult", "classify_request", "for_task", "get_router", "routed_llm",
+    "RouterResult", "classify_request", "for_task", "get_router", "routed_llm", "set_call_sink",
 ]  # fmt: skip
 
 _ROUTERS: dict[int, tuple[Any, LLMRouter]] = {}

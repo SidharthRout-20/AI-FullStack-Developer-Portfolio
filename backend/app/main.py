@@ -39,9 +39,13 @@ from app.products import careerpilot, codelens, contact, evolve, flowforge, meet
 from app.products.suite import Suite
 from app.rag.service import RAGService
 from app.rag.watcher import DocumentWatcher
+from app.traffic import Traffic
+from app.traffic import router as traffic_router
 from app.visits import router as visits_router
 from appcore.accounts import accounts_from
+from appcore.docstore import DocStore
 from appcore.errors import ErrorsAsJSON
+from appcore.llm import set_call_sink
 from appcore.logs import configure_logging
 from appcore.security import SecurityHeadersMiddleware, limiter
 from appcore.tls import use_system_certificates
@@ -68,6 +72,10 @@ def create_app(
         # The control room picks the model per call (free tier, or a paid provider within its budget).
         control = app.state.control = Control(settings)
         set_active(control)
+        # Every model call's metadata (product, feature, model, latency, tokens, outcome; never prompts or answers)
+        # goes to the database, for the Quality page's live-traffic numbers (app/traffic.py).
+        app.state.traffic = Traffic(DocStore(settings.data_dir / "evals.sqlite3", settings.db_url))
+        set_call_sink(app.state.traffic.record)
         build = rag._llm_factory
         rag._llm_factory = lambda s: SwitchableLLM(build(s), control, s)
         if settings.auto_ingest:
@@ -164,6 +172,7 @@ def create_app(
     app.include_router(efi_router)
     app.include_router(llm_router)
     app.include_router(evals_router)
+    app.include_router(traffic_router)
     app.include_router(visits_router)
     app.include_router(control_router)
     app.include_router(edits_router)

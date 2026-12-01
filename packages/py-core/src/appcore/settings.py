@@ -124,7 +124,12 @@ class CoreSettings(BaseSettings):
 
     @property
     def is_production(self) -> bool:
-        return self.environment == "production"
+        """ENVIRONMENT=production, or Vercel's production deployment (VERCEL_ENV=production, set by Vercel itself) even
+        when ENVIRONMENT was copied over as "development" from .env.example: the public API then keeps its
+        interactive docs and schema hidden. ENVIRONMENT=test always wins (test runs)."""
+        if self.environment == "test":
+            return False
+        return self.environment == "production" or os.environ.get("VERCEL_ENV") == "production"
 
 
 _PG_URL = re.compile(r"postgres(?:ql)?://[^\s'\"]+")

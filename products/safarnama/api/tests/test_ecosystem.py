@@ -728,3 +728,38 @@ def test_places_to_stay_come_from_the_map_with_only_mapped_star_ratings(env):
     assert places["Palácio Hotel"]["stars"] == 4 and places["Palácio Hotel"]["category"] == "hotel"
     assert places["Casa do Bairro"]["stars"] is None and places["Lost Inn Hostel"]["stars"] is None
     assert all(p["group"] == "stay" for p in places.values())
+
+
+PHOTON_HIT = {"features": [{"geometry": {"coordinates": [75.8267, 26.9239]}, "properties": {"name": "Hawa Mahal"}}]}
+
+
+def test_place_search_stays_near_the_destination_and_is_shared_between_servers(tmp_path):
+    """Photon is asked only for places in a box around the destination; what one server found is reused by another
+    (a fresh instance) from the shared database without asking the map again. A refused lookup is never kept."""
+    import asyncio
+
+    from appcore.docstore import DocStore
+
+    seen = []
+
+    def handler(req):
+        seen.append(req)
+        return httpx.Response(200, json=PHOTON_HIT) if "Hawa" in str(req.url) else httpx.Response(429, text="slow down")
+
+    store = DocStore(tmp_path / "trips.sqlite3")
+    first = _tools_with(handler)
+    first.remember_in(store)
+    near = (26.92, 75.79)
+    hit = asyncio.run(first.geocode_place("Hawa Mahal", near))
+    assert hit and hit["name"] == "Hawa Mahal"
+    bbox = [float(x) for x in seen[0].url.params["bbox"].split(",")]
+    assert bbox[0] < near[1] < bbox[2] and bbox[1] < near[0] < bbox[3] and bbox[2] - bbox[0] <= 0.61
+
+    second = _tools_with(lambda req: pytest.fail("asked the map again"))
+    second.remember_in(store)
+    assert asyncio.run(second.geocode_place("Hawa Mahal", near))["lat"] == hit["lat"]
+
+    third = _tools_with(handler)
+    third.remember_in(store)
+    assert asyncio.run(third.geocode_place("City Palace", near)) is None  # Photon and Nominatim both refused
+    assert store.list("geo") and all(d["q"] != "city palace" for d in store.list("geo"))

@@ -1,6 +1,7 @@
 /**
- * The trip as a guidebook (personal space): one page that reads like a good local guide talking you through the
- * trip, instead of tabs of tools.
+ * The trip as a guidebook: one page that reads like a good local guide talking you through the trip, instead of
+ * tabs of tools. The same page in both skins; only the look differs (styles/safarnama.css): the personal space's
+ * tilted colour cards and condensed headings, or the Studio's glass cards in Safarnaama's golden-hour tints.
  *
  *   What it'll cost  – the likely total at the stay level you pick, against your budget (live as you change things)
  *   Where you'll stay – Budget / Comfort / Treat with what a room usually costs there, the areas to stay in, real
@@ -76,12 +77,16 @@ function useGuide(api, trip, canMake) {
 export function Guidebook({ trip, api, owner, member, keep, setNote, slots }) {
   const canMake = owner || member
   const g = useGuide(api, trip, canMake)
-  const [pick, setPick] = useState(() => safe(() => localStorage.getItem(`safarnaama-level-${trip.id}`)))
+  // The owner's pick is saved on the trip (everyone it's shared with sees the same estimate); anyone else's stays a
+  // private "what if" in this browser.
+  const [pick, setPick] = useState(() => (owner ? null : safe(() => localStorage.getItem(`safarnaama-level-${trip.id}`))))
   const levels = g.estimate?.levels ?? {}
   const tier = pick && levels[pick] ? pick : g.estimate?.chosen
   const choose = (t) => {
     setPick(t)
-    safe(() => localStorage.setItem(`safarnaama-level-${trip.id}`, t))
+    if (!owner) return void safe(() => localStorage.setItem(`safarnaama-level-${trip.id}`, t))
+    safe(() => localStorage.removeItem(`safarnaama-level-${trip.id}`))
+    api.update({ stay_level: t }).then(keep).catch((e) => setNote(errorText(e)))
   }
   const cur = g.guide?.currency ?? trip.budget?.currency ?? 'INR'
   const people = Math.max(1, Number(trip.party?.travellers) || 1)
@@ -109,14 +114,14 @@ export function Guidebook({ trip, api, owner, member, keep, setNote, slots }) {
       </Section>
       <Section id="days" kicker="Your days" title="Swipe through the trip">
         <DayCarousel trip={trip} guide={g.guide} cur={cur} people={people} />
-        {owner && slots.editor && <Fold label="Change the plan: add, move or re-plan stops">{slots.editor}</Fold>}
+        {owner && slots.editor && <Fold id="g-editor" label="Change the plan: add, move or re-plan stops">{slots.editor}</Fold>}
       </Section>
       <Section id="eat" kicker="Eat like a local" title="The food haul">
         {g.guide ? <FoodHaul trip={trip} guide={g.guide} cur={cur} owner={owner} busy={busy} onAdd={add} /> : <Placeholder making={making} />}
       </Section>
       <Section id="do" kicker="Things to do" title="Adventure, culture and local life">
         {g.guide ? <Things trip={trip} guide={g.guide} cur={cur} owner={owner} busy={busy} onAdd={add} /> : <Placeholder making={making} />}
-        {slots.explore && <Fold label="Browse everything nearby on the map (OpenStreetMap)">{slots.explore}</Fold>}
+        {slots.explore && <Fold id="g-nearby" label="Browse everything nearby on the map (OpenStreetMap)">{slots.explore}</Fold>}
       </Section>
       <Section id="around" kicker="Getting there and around" title="Fares and good to know">
         {g.guide ? <Around guide={g.guide} cur={cur} canMake={canMake} onOrigin={(o) => { safe(() => localStorage.setItem(ORIGIN_KEY, o)); void g.make(o, true) }} making={g.status === 'making'} /> : <Placeholder making={making} />}
@@ -124,7 +129,7 @@ export function Guidebook({ trip, api, owner, member, keep, setNote, slots }) {
       <Section id="money" kicker="Money" title="What's left to spend">{slots.money}</Section>
       <Section id="pack" kicker="Take it with you" title="Your trip pack">
         {slots.pack}
-        {slots.bookings && <Fold label="Bookings and documents">{slots.bookings}</Fold>}
+        {slots.bookings && <Fold id="g-bookings" label="Bookings and documents">{slots.bookings}</Fold>}
       </Section>
       {g.guide && <p className="text-center text-[11.5px] text-ink-500">Costs marked ≈ are typical prices for the season from Safarnaama's guide, not live prices or availability. Places are checked on OpenStreetMap.</p>}
     </div>
@@ -140,7 +145,7 @@ function Section({ id, kicker, title, children }) {
   return (
     <section id={`g-${id}`} className="scroll-mt-28 space-y-4">
       <div>
-        <p className="pc-head text-[13px] tracking-[0.1em] text-ink-400">{kicker}</p>
+        <p className="pc-head pc-kicker text-[13px] tracking-[0.1em] text-ink-400">{kicker}</p>
         <h2 className="pc-head text-[30px] leading-none text-white sm:text-[40px]">{title}</h2>
       </div>
       {children}
@@ -148,11 +153,14 @@ function Section({ id, kicker, title, children }) {
   )
 }
 
-function Fold({ label, children }) {
+/** A section that opens on demand. Its content is built the first time it opens (a map can't measure itself inside a
+ * closed fold) and kept after that, so half-finished edits survive closing it. */
+function Fold({ id, label, children }) {
+  const [seen, setSeen] = useState(false)
   return (
-    <details className="group rounded-2xl border border-white/[0.07] px-4 py-3">
+    <details id={id} className="group scroll-mt-28 rounded-2xl border border-white/[0.07] px-4 py-3" onToggle={(e) => e.currentTarget.open && setSeen(true)}>
       <summary className="cursor-pointer list-none text-[13.5px] font-semibold text-white"><span className="mr-1 inline-block transition group-open:rotate-90">›</span> {label}</summary>
-      <div className="mt-3">{children}</div>
+      {seen && <div className="mt-3">{children}</div>}
     </details>
   )
 }
@@ -170,7 +178,7 @@ function Placeholder({ making }) {
 function JumpNav() {
   return (
     <nav aria-label="Guide sections" className="sticky top-16 z-20 -mx-4 overflow-x-auto px-4 [scrollbar-width:none]">
-      <div className="ui-tabs-list inline-flex gap-0.5 rounded-xl border border-white/[0.06] bg-ink-900/60 p-1">
+      <div className="ui-tabs-list inline-flex gap-0.5 rounded-xl border border-white/[0.06] bg-ink-900/85 p-1 backdrop-blur-md">
         {SECTIONS.map(([id, label]) => (
           <a key={id} href={`#g-${id}`} className="ui-tab rounded-lg px-3 py-1.5 text-[12.5px] font-medium whitespace-nowrap text-ink-300 hover:text-white">{label}</a>
         ))}
@@ -202,9 +210,9 @@ function CostMeter({ est, tier, cur, trip, making, error, onRetry }) {
       <p className="pc-head text-[13px] tracking-[0.1em]">What it'll likely cost</p>
       <p className="pc-head mt-1 text-[40px] leading-none sm:text-[56px]">{rangeText({ min: lo, max: hi }, cur).replace('≈ ', '≈')}</p>
       <p className="mt-1 text-[14px] font-medium">for {est.people} {est.people === 1 ? 'person' : 'people'}, {trip.days.length} days, {LEVELS.find((l) => l.id === tier)?.label.toLowerCase()} stays{est.rooms > 1 ? ` (${est.rooms} rooms)` : ''}{est.included_getting_there ? ', getting there included' : ''}</p>
-      <div className="relative mt-5 h-4 rounded-full bg-black/10" role="img" aria-label={`Likely ${shortMoney(lo, cur)} to ${shortMoney(hi, cur)}${budget ? ` against a budget of ${shortMoney(budget, cur)}` : ''}`}>
-        <motion.span className="absolute inset-y-0 rounded-full bg-[#1f1f1f]/80" initial={false} animate={{ left: `${(lo / top) * 100}%`, width: `${Math.max(2, ((hi - lo) / top) * 100)}%` }} transition={{ type: 'spring', stiffness: 160, damping: 22 }} />
-        {budget != null && <span className="absolute -top-1.5 -bottom-1.5 w-[3px] rounded bg-[#1f1f1f]" style={{ left: `${(budget / top) * 100}%` }} title="Your budget" />}
+      <div className="pc-inset relative mt-5 h-4 rounded-full" role="img" aria-label={`Likely ${shortMoney(lo, cur)} to ${shortMoney(hi, cur)}${budget ? ` against a budget of ${shortMoney(budget, cur)}` : ''}`}>
+        <motion.span className="pc-bar absolute inset-y-0 rounded-full" initial={false} animate={{ left: `${(lo / top) * 100}%`, width: `${Math.max(2, ((hi - lo) / top) * 100)}%` }} transition={{ type: 'spring', stiffness: 160, damping: 22 }} />
+        {budget != null && <span className="pc-mark absolute -top-1.5 -bottom-1.5 w-[3px] rounded" style={{ left: `${(budget / top) * 100}%` }} title="Your budget" />}
       </div>
       <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[12.5px] font-semibold">
         <span>{budget != null ? `Your budget: ${shortMoney(budget, cur)}` : 'No budget set'}</span>
@@ -319,9 +327,9 @@ function DayCarousel({ trip, guide, cur, people }) {
                   const isDone = done.has(a.id)
                   const c = costs[a.id]
                   return (
-                    <li key={a.id} className="rounded-2xl bg-black/[0.07]">
+                    <li key={a.id} className="pc-inset-soft rounded-2xl">
                       <button type="button" aria-expanded={isOpen} onClick={() => setOpen(isOpen ? null : a.id)} className="flex w-full items-center gap-2.5 px-3 py-2 text-left">
-                        <span className="grid size-8 shrink-0 place-items-center rounded-full bg-black/10"><Icon of={STOP_ICON[a.kind] ?? MapPin} className="size-4" /></span>
+                        <span className="pc-inset grid size-8 shrink-0 place-items-center rounded-full"><Icon of={STOP_ICON[a.kind] ?? MapPin} className="size-4" /></span>
                         <span className="min-w-0 flex-1">
                           <span className={`block truncate text-[14px] font-semibold ${isDone ? 'line-through opacity-60' : ''}`}>{a.name}</span>
                           <span className="block text-[11.5px] font-medium opacity-75">{a.time}{a.duration_min ? ` · ${a.duration_min} min` : ''}</span>
@@ -366,7 +374,7 @@ function AddButton({ trip, owner, item, placed, busy, onAdd }) {
       <button type="button" disabled={busy} onClick={() => onAdd(day)} className="pc-pill inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-[12px] font-semibold disabled:opacity-60">
         {busy ? <LoaderCircle className="size-3.5 animate-spin" /> : <Plus className="size-3.5" />} Add to day
       </button>
-      <select aria-label="Which day" value={day} onChange={(e) => setDay(Number(e.target.value))} className="rounded-full bg-black/10 px-2 py-1.5 text-[12px] font-semibold">
+      <select aria-label="Which day" value={day} onChange={(e) => setDay(Number(e.target.value))} className="pc-inset rounded-full px-2 py-1.5 text-[12px] font-semibold">
         {trip.days.map((d) => <option key={d.day} value={d.day}>{d.day}</option>)}
       </select>
     </span>
@@ -381,7 +389,7 @@ function FoodHaul({ trip, guide, cur, owner, busy, onAdd }) {
         {dg.food.map((f, i) => (
           <li key={f.dish} className="pc-card flex flex-col p-4" style={{ ...cardColour(i + 1), transform: `rotate(${tilt(i)}deg)` }}>
             <div className="flex items-start justify-between gap-2">
-              <span className="grid size-11 place-items-center rounded-2xl bg-black/10"><Icon of={foodIcon(i)} className="size-5" /></span>
+              <span className="pc-inset grid size-11 place-items-center rounded-2xl"><Icon of={foodIcon(i)} className="size-5" /></span>
               <span className="pc-chip">{f.popular ? 'Popular' : 'Local pick'}</span>
             </div>
             <p className="pc-head mt-2 text-[22px] leading-none">{f.dish}</p>
@@ -429,7 +437,7 @@ function Things({ trip, guide, cur, owner, busy, onAdd }) {
             <motion.li id={`thing-${t.di}-${t.i}`} key={`${t.di}-${t.i}`} animate={spot === `${t.di}-${t.i}` ? { scale: [1, 1.05, 1] } : {}} transition={{ duration: 0.6 }}
               className={`pc-card flex flex-col p-4 ${spot === `${t.di}-${t.i}` ? 'ring-[3px] ring-[var(--pl-ink)]' : ''}`} style={{ ...cardColour(n + 2), transform: `rotate(${tilt(n + 1)}deg)` }}>
               <div className="flex items-start justify-between gap-2">
-                <span className="grid size-11 place-items-center rounded-2xl bg-black/10"><Icon of={kind?.icon ?? Compass} className="size-5" /></span>
+                <span className="pc-inset grid size-11 place-items-center rounded-2xl"><Icon of={kind?.icon ?? Compass} className="size-5" /></span>
                 <span className="pc-chip">{kind?.label ?? 'Local life'}</span>
               </div>
               <p className="pc-head mt-2 text-[21px] leading-[1.02]">{t.name}</p>

@@ -3,8 +3,8 @@
  *   1 Where  – six real destinations in season (or "show me others", "surprise me", "somewhere else")
  *   2 When   – this weekend / next week / in two weeks / next month, as real dates (or pick a date)
  *   3 Who    – just me / the two of us / family / friends
- *   4 Plan   – interests come pre-selected from the destination; special requests are optional chips
- *              (in the personal space this step leads with the budget, which shapes the whole plan)
+ *   4 Plan   – the budget first (it shapes the whole plan) and where you start from; then interests, pre-selected
+ *              from the destination, and optional special requests
  * The choices become a precise request for the AI planner, which streams its progress and opens the new trip.
  */
 import { ArrowLeft, Baby, CalendarDays, Check, Dices, Heart, MapPin, Plus, RefreshCw, Search, Sparkles, User, Users, Wand2 } from 'lucide-react'
@@ -117,7 +117,7 @@ export function QuickPlan() {
     void plan.run(composePrompt({ dest, when, party, interests, requests, note }), {
       party,
       travellers: PARTIES.find((p) => p.id === party)?.travellers,
-      ...(personal && Number(budget) > 0 ? { budget: Number(budget), currency } : {}),
+      ...(Number(budget) > 0 ? { budget: Number(budget), currency } : {}),
     })
   }
   const toggle = (list, set, id) => set(list.includes(id) ? list.filter((x) => x !== id) : [...list, id])
@@ -183,10 +183,8 @@ export function QuickPlan() {
           )}
           {step === 3 && dest && when && party && (
             <div>
-              {personal && (
-                <BudgetStep budget={budget} setBudget={setBudget} currency={currency} days={when.days} people={PARTIES.find((p) => p.id === party)?.travellers ?? 2} origin={origin} setOrigin={setOrigin} />
-              )}
-              <h2 className={`pc-head font-semibold tracking-tight text-white ${personal ? 'mt-7 text-[18px]' : 'text-2xl'}`}>Anything special?</h2>
+              <BudgetStep budget={budget} setBudget={setBudget} currency={currency} days={when.days} people={PARTIES.find((p) => p.id === party)?.travellers ?? 2} origin={origin} setOrigin={setOrigin} />
+              <h2 className="pc-head mt-7 text-[18px] font-semibold tracking-tight text-white">Anything special?</h2>
               <p className="mt-1 text-[13.5px] text-ink-400">Optional. We've picked a few from {dest.name}'s strengths; tap to change.</p>
               <ChipGroup label="What it's about">
                 {[...new Set([...dest.tags, 'food', 'nature', 'culture'])].slice(0, 6).map((id) => (
@@ -215,8 +213,8 @@ export function QuickPlan() {
 }
 
 /**
- * The budget, first thing on the last step (personal space): one number for the whole trip, or a spending level that
- * turns into one. It shapes the plan, the stays, the budget plan and the trip pack.
+ * The budget, first thing on the last step: one number for the whole trip, or a spending level that turns into one.
+ * It shapes the plan, the stays, the budget plan and the trip pack.
  */
 function BudgetStep({ budget, setBudget, currency, days, people, origin, setOrigin }) {
   const rupees = currency === 'INR'

@@ -14,6 +14,8 @@ register_tasks(
         # the reply isn't cut off before the JSON ends.
         "tripweaver.plan": TaskProfile(C, "planning", "json", max_output_tokens=6500, reasoning_effort="low"),
         "tripweaver.replan": TaskProfile(C, "planning", "json", max_output_tokens=5000, reasoning_effort="low"),
+        # The travel guide (stays, food, things to do, fares, costs per stop): long JSON, like a re-plan.
+        "tripweaver.guide": TaskProfile(C, "planning", "json", max_output_tokens=5000, reasoning_effort="low"),
         "tripweaver.companion": TaskProfile(M, "travel_assistance", "json"),
         "tripweaver.specialities": TaskProfile(M, "recommendation", "json"),
         "tripweaver.next_ideas": TaskProfile(M, "recommendation", "json"),

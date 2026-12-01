@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import datetime as dt
+import hashlib
 import logging
 import re
 import time
@@ -385,6 +386,13 @@ def _near(hit: dict[str, Any], near: tuple[float, float]) -> dict[str, Any] | No
     return hit if abs(hit["lat"] - near[0]) <= 1.0 and abs(hit["lng"] - near[1]) <= 1.0 else None
 
 
+GEO_KEEP = {True: dt.timedelta(days=30), False: dt.timedelta(days=3)}  # found / not on the map
+
+
+def _geo_id(key: tuple[str, float, float]) -> str:
+    return hashlib.sha256(f"{key[0]}|{key[1]:.2f}|{key[2]:.2f}".encode()).hexdigest()[:32]
+
+
 class ProviderBusy(Exception):
     """A provider answered but couldn't serve the request (rate limit, error page, malformed body)."""
 
@@ -399,6 +407,34 @@ class Tools:
         self._photon_down_until = 0.0
         self._overpass_down_until = 0.0
         self._cache: dict[tuple[str, float, float], dict[str, Any] | None] = {}
+        self.store: DocStore | None = None  # shared lookup cache (Postgres in production), see remember_in()
+
+    def remember_in(self, store: DocStore) -> None:
+        """Keep map lookups in the shared database too. Serverless instances each start with an empty memory, and the
+        free map services throttle busy shared hosts, so a place one traveller's guide found is found again for the
+        next one without asking the map service."""
+        self.store = store
+
+    async def _kept(self, key: tuple[str, float, float]) -> tuple[bool, dict[str, Any] | None]:
+        """(known, hit) from the shared cache: a found place for 30 days, a confirmed "not on the map" for 3."""
+        if self.store is None:
+            return False, None
+        try:
+            doc = await asyncio.to_thread(self.store.get, "geo", _geo_id(key))
+        except Exception:  # noqa: BLE001 - the cache is a nicety; the map service still answers
+            return False, None
+        if not doc:
+            return False, None
+        age = dt.datetime.now(dt.UTC) - dt.datetime.fromisoformat(doc["updated_at"])
+        return (age <= GEO_KEEP[doc.get("hit") is not None]), doc.get("hit")
+
+    async def _keep(self, key: tuple[str, float, float], hit: dict[str, Any] | None) -> None:
+        if self.store is None:
+            return
+        try:
+            await asyncio.to_thread(self.store.put, "geo", {"q": key[0][:200], "hit": hit}, id=_geo_id(key))
+        except Exception:  # noqa: BLE001
+            logger.info("map lookup cache: write failed")
 
     @property
     def client(self) -> httpx.AsyncClient:
@@ -458,12 +494,17 @@ class Tools:
 
     async def geocode_place(self, query: str, near: tuple[float, float]) -> dict[str, Any] | None:
         """Photon first (fast, typo-tolerant); if it misses, fails or throttles us (shared hosting IPs often are),
-        OpenStreetMap Nominatim (1 request/second). Only real answers are cached, never a failed lookup."""
+        OpenStreetMap Nominatim (1 request/second). Only real answers are cached, never a failed lookup: a place
+        found, or "not on the map" when every service that was asked answered."""
         key = (query.lower(), round(near[0], 2), round(near[1], 2))
         if key in self._cache:
             return self._cache[key]
+        known, kept = await self._kept(key)
+        if known:
+            self._cache[key] = kept
+            return kept
         hit: dict[str, Any] | None = None
-        answered = False
+        answered, refused = False, False
         if time.monotonic() >= self._photon_down_until:
             try:
                 hit = await self._photon(query, near)
@@ -471,21 +512,34 @@ class Tools:
             except (httpx.HTTPError, ProviderBusy) as e:
                 logger.info("Photon unavailable (%s); using Nominatim for 10 minutes", e.__class__.__name__)
                 self._photon_down_until = time.monotonic() + 600
+                refused = True
         if hit is None:
             try:
                 hit = await self._nominatim(query, near)
                 answered = True
             except (httpx.HTTPError, ProviderBusy) as e:
                 logger.info("Nominatim unavailable (%s)", e.__class__.__name__)
+                refused = True
         if answered:
             self._cache[key] = hit
+            if hit is not None or not refused:
+                await self._keep(key, hit)
         return hit
 
     async def _photon(self, query: str, near: tuple[float, float]) -> dict[str, Any] | None:
         async with self._sem:
             r = await self.client.get(
                 "https://photon.komoot.io/api/",
-                params={"q": query, "lat": near[0], "lon": near[1], "limit": 1, "lang": "en"},
+                # Only places within ~30 km: a bare name ("Chotiwala") then finds the local one, where "Chotiwala,
+                # Rishikesh" misses it because the map files it under the neighbouring area.
+                params={
+                    "q": query,
+                    "lat": near[0],
+                    "lon": near[1],
+                    "limit": 1,
+                    "lang": "en",
+                    "bbox": f"{near[1] - 0.3},{near[0] - 0.3},{near[1] + 0.3},{near[0] + 0.3}",
+                },
                 timeout=httpx.Timeout(8, connect=4),
             )
         if r.status_code != 200:
@@ -499,7 +553,7 @@ class Tools:
         lng, lat = feats[0]["geometry"]["coordinates"]
         props = feats[0].get("properties", {})
         label = ", ".join(filter(None, [props.get("name"), props.get("street"), props.get("city")]))
-        return _near({"lat": lat, "lng": lng, "label": label}, near)
+        return _near({"lat": lat, "lng": lng, "label": label, "name": props.get("name")}, near)
 
     async def _nominatim(self, query: str, near: tuple[float, float]) -> dict[str, Any] | None:
         box = f"{near[1] - 0.5},{near[0] + 0.5},{near[1] + 0.5},{near[0] - 0.5}"  # left,top,right,bottom
@@ -523,7 +577,8 @@ class Tools:
             return None
         row = rows[0]
         label = row.get("display_name", "").split(",")[0]
-        return _near({"lat": float(row["lat"]), "lng": float(row["lon"]), "label": label}, near)
+        hit = {"lat": float(row["lat"]), "lng": float(row["lon"]), "label": label, "name": row.get("name") or label}
+        return _near(hit, near)
 
     async def forecast(self, lat: float, lng: float, tz: str | None) -> dict[str, dict[str, Any]]:
         r = await self.client.get(
@@ -802,6 +857,8 @@ class TripService(TripEcosystem, GuideMixin):
         self.db = store
         self.get_llm = get_llm
         self.tools = tools or Tools()
+        if remember := getattr(self.tools, "remember_in", None):
+            remember(store)  # map lookups shared across server instances
         self.hub = Hub()
         self.live: LiteAPI | None = None  # live hotel prices, when a LiteAPI key is set (liteapi.py)
 

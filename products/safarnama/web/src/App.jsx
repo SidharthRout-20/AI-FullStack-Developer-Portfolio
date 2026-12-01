@@ -1,6 +1,6 @@
 import {
-  Bot, CalendarCheck, Check, CalendarDays, ChevronDown, ChevronUp, CloudRain, CloudSun, Compass, Copy, ExternalLink, FileText,
-  History, Landmark, Lightbulb, Luggage, MapPin, PencilLine, Pin, PiggyBank, Plus, RefreshCw, Route, Settings2, Share2, Shuffle, Wallet as WalletIcon,
+  Bot, CalendarCheck, Check, CalendarDays, ChevronDown, ChevronUp, CloudRain, CloudSun, Compass, Copy, ExternalLink,
+  History, Landmark, Lightbulb, Luggage, MapPin, PencilLine, Pin, Plus, RefreshCw, Route, Settings2, Share2, Shuffle, Wallet as WalletIcon,
   Soup, Star, ThumbsDown, ThumbsUp, TrainFront, Trash2, Trees, Umbrella, Users, UtensilsCrossed, Wand2, WifiOff, X, Zap, TriangleAlert,
 } from 'lucide-react'  // prettier-ignore
 import { AnimatePresence, motion } from 'motion/react'
@@ -9,7 +9,7 @@ import '@fontsource-variable/fraunces'
 import { API_BASE } from './config'
 import { navigate, usePath } from '@appcore/web/router'
 import { errorText } from '@appcore/web/http'
-import { Button, Card, Empty, ErrorNote, Field, inputClass, Pill, ProductShell, Spinner, Steps, Tabs } from '@appcore/web/ui'
+import { Button, Card, Empty, ErrorNote, Field, inputClass, Pill, ProductShell, Spinner, Steps } from '@appcore/web/ui'
 import { rememberShareKey, shareKeyFor, tripApi, trips as tripsApi } from './api'
 import { Bookings } from './Bookings'
 import { Budget } from './Budget'
@@ -61,7 +61,7 @@ export default function SafarnamaApp({ basePath = '' }) {
   const personal = usePersonal()
   const look = usePersonalLook(personal)
   return (
-    <ProductShell name="Safarnaama" tagline={personal ? 'Tell it your budget, get the whole trip' : 'Plan, book and keep every journey in one place'} icon={Luggage} product="safarnama"
+    <ProductShell name="Safarnaama" tagline="Tell it your budget, get the whole trip" icon={Luggage} product="safarnama"
       right={personal ? <PaletteButton onClick={look.recolour} /> : null}>
       {tripId ? <TripView key={tripId} id={tripId} /> : <MyTrips />}
     </ProductShell>
@@ -114,7 +114,7 @@ function MyTrips() {
           <h1 className="pa-display mt-2 text-[44px] leading-[1.02] font-semibold text-white sm:text-[64px]">
             Where to <span className="pa-gradient-text">next?</span>
           </h1>
-          <p className="mx-auto mt-3 max-w-xl text-[15px] text-ink-400">Four taps to a day-by-day plan with real places, weather and routes. Then book, budget and keep your documents in one place.</p>
+          <p className="mx-auto mt-3 max-w-xl text-[15px] text-ink-400">Tell it where, when, who and your budget. Get the whole trip: a day-by-day plan with real places and weather, where to stay, what to eat, things to do, what it will all cost, and a trip pack to share.</p>
         </header>
       )}
       <AccountBar onTrips={load} />
@@ -286,7 +286,6 @@ function TripView({ id }) {
   const [error, setError] = useState(null)
   const [note, setNote] = useState(null)
   const [live, setLive] = useState(false)
-  const [tab, setTab] = useState('plan')
   const [chat, setChat] = useState(false)
   const [pins, setPins] = useState([])
   const [bookingPrefill, setBookingPrefill] = useState(null)
@@ -377,10 +376,18 @@ function TripView({ id }) {
       </div>
     )
   if (!trip) return <Spinner label="Loading trip…" />
-  return <TripScreen {...{ trip, api, personal, offline, error, setError, note, setNote, live, tab, setTab, chat, setChat, pins, setPins, bookingPrefill, setBookingPrefill, keep, copy, spent, setSpent }} />
+  return <TripScreen {...{ trip, api, personal, offline, error, setError, note, setNote, live, chat, setChat, pins, setPins, bookingPrefill, setBookingPrefill, keep, copy, spent, setSpent }} />
 }
 
-function TripScreen({ trip, api, personal, offline, error, setError, note, setNote, live, tab, setTab, chat, setChat, pins, setPins, bookingPrefill, setBookingPrefill, keep, copy, spent, setSpent }) {
+/** Open a guide section (and the fold it is in) and bring it into view. */
+function openSection(id) {
+  const el = document.getElementById(id)
+  if (!el) return
+  if (el.tagName === 'DETAILS') el.open = true
+  el.scrollIntoView({ behavior: 'smooth', block: 'start' })
+}
+
+function TripScreen({ trip, api, personal, offline, error, setError, note, setNote, live, chat, setChat, pins, setPins, bookingPrefill, setBookingPrefill, keep, copy, spent, setSpent }) {
   // The page ends with room (pb-20) for the floating companion button, so nothing stays hidden under it.
   const owner = trip.role === 'owner'
   const member = trip.role === 'member'
@@ -390,16 +397,14 @@ function TripScreen({ trip, api, personal, offline, error, setError, note, setNo
     setSpent((n) => n + 1)
   }
   const left = money.sum?.budget_total != null ? money.sum.remaining_after_estimates ?? money.sum.remaining : null
-  // Four tabs, like the travel planners people already know: the plan (with the trip at a glance on top), places to
-  // explore, bookings with their documents, and the budget. The companion is a button that's there on every tab, and
-  // the summary appears on the plan once the trip is over. In the personal space the whole trip is laid out the way
-  // a traveller asks for it: the plan, where to stay, things to do, money, bookings.
-  const tabs = [
-        { id: 'plan', label: 'Plan', icon: CalendarDays },
-        { id: 'explore', label: 'Explore', icon: Compass },
-        ...(owner ? [{ id: 'bookings', label: 'Bookings', icon: CalendarCheck }] : []),
-        ...(owner || member ? [{ id: 'budget', label: 'Budget', icon: PiggyBank }] : []),
-  ]
+  // One guide in both skins: the whole trip laid out the way a traveller asks for it (what it'll cost, where to stay,
+  // the days, food, things to do, getting there, money, the trip pack). The Studio and the personal space differ only
+  // in look (styles/safarnama.css). Bookings, the plan editor and everything nearby sit in folds that open on demand.
+  const toBookings = (prefill) => {
+    if (prefill) setBookingPrefill(prefill)
+    openSection('g-bookings')
+  }
+  const btn = personal ? HERO_PILL : HERO_BTN
 
   return (
     <div className="space-y-4 pb-20">
@@ -410,90 +415,73 @@ function TripScreen({ trip, api, personal, offline, error, setError, note, setNo
           {trip.days[0]?.date && <HeroChip><CalendarDays className="size-3" /> {dateRange(trip.days[0].date, trip.days.at(-1).date)}</HeroChip>}
           <HeroChip>{trip.days.length} day{trip.days.length === 1 ? '' : 's'}</HeroChip>
           {trip.party?.type && <HeroChip><Users className="size-3" /> {PARTY_LABEL[trip.party.type] ?? trip.party.type}{trip.party.travellers ? ` · ${trip.party.travellers}` : ''}</HeroChip>}
-          {personal && left != null && <button type="button" onClick={() => setTab('budget')} className="pc-chip hover:ring-1 hover:ring-current"><WalletIcon className="size-3" /> {left < 0 ? `${shortMoney(-left, money.sum.currency)} over budget` : `${shortMoney(left, money.sum.currency)} to spend`}</button>}
+          {left != null && (
+            <button type="button" onClick={() => openSection('g-money')} className={personal ? 'pc-chip hover:ring-1 hover:ring-current' : 'inline-flex items-center gap-1 rounded-full bg-[#fff]/15 px-2.5 py-1 text-[11.5px] font-medium text-[#fff] backdrop-blur-md hover:bg-[#fff]/25'}>
+              <WalletIcon className="size-3" /> {left < 0 ? `${shortMoney(-left, money.sum.currency)} over budget` : `${shortMoney(left, money.sum.currency)} to spend`}
+            </button>
+          )}
           {trip.weather_updated_at && <HeroChip><CloudSun className="size-3" /> {forecastFreshness(trip.weather_updated_at).label}</HeroChip>}
           {!owner && <HeroChip tone="warn">{member ? 'Shared with you' : 'Read-only (created before trip ownership)'}</HeroChip>}
           {live ? <HeroChip tone="good"><Users className="size-3" /> live</HeroChip> : offline && <HeroChip tone="warn"><WifiOff className="size-3" /> offline copy</HeroChip>}
         </>}
         actions={<>
           {owner && trip.share_key && (
-            <button type="button" className={personal ? HERO_PILL : HERO_BTN} onClick={() => void navigator.clipboard.writeText(shareUrl(location.origin, trip.id, trip.share_key)).then(() => setNote('Share link copied: people with it can view the itinerary, vote and add shared expenses. Documents and bookings stay private.'))}>
+            <button type="button" className={btn} onClick={() => void navigator.clipboard.writeText(shareUrl(location.origin, trip.id, trip.share_key)).then(() => setNote('Share link copied: people with it can view the itinerary, vote and add shared expenses. Documents and bookings stay private.'))}>
               <Share2 className="size-3.5" /> Share
             </button>
           )}
-          {owner && <button type="button" className={personal ? HERO_PILL : HERO_BTN} title="Create a new share link (the old one stops working)" onClick={() => void api.rotateShare().then((t) => { keep(t); setNote('New share link created; the old one no longer works.') })}><RefreshCw className="size-3.5" /><span className="sr-only sm:not-sr-only">New link</span></button>}
-          {!owner && <button type="button" className={personal ? HERO_PILL : HERO_BTN} onClick={() => void copy()}><Copy className="size-3.5" /> Save a copy</button>}
-          {owner && trip.status !== 'archived' && trip.phase === 'past' && <button type="button" className={personal ? HERO_PILL : HERO_BTN} onClick={() => void api.update({ status: 'archived' }).then(keep)}>Archive</button>}
-          {owner && trip.status === 'archived' && <button type="button" className={personal ? HERO_PILL : HERO_BTN} onClick={() => void api.update({ status: 'planning' }).then(keep)}>Unarchive</button>}
+          {owner && <button type="button" className={btn} title="Create a new share link (the old one stops working)" onClick={() => void api.rotateShare().then((t) => { keep(t); setNote('New share link created; the old one no longer works.') })}><RefreshCw className="size-3.5" /><span className="sr-only sm:not-sr-only">New link</span></button>}
+          {!owner && <button type="button" className={btn} onClick={() => void copy()}><Copy className="size-3.5" /> Save a copy</button>}
+          {owner && trip.status !== 'archived' && trip.phase === 'past' && <button type="button" className={btn} onClick={() => void api.update({ status: 'archived' }).then(keep)}>Archive</button>}
+          {owner && trip.status === 'archived' && <button type="button" className={btn} onClick={() => void api.update({ status: 'planning' }).then(keep)}>Unarchive</button>}
         </>}
       />
 
-      {personal && note && <p role="status" className="sticky top-16 z-30 rounded-xl bg-emerald-500/[0.12] px-3 py-2 text-[13px] text-emerald-200 backdrop-blur">{note} <button type="button" className="ml-2 text-emerald-300/70 hover:text-white" onClick={() => setNote(null)}>dismiss</button></p>}
-      {personal ? (
-        <Guidebook trip={trip} api={api} owner={owner} member={member} keep={keep} setNote={setNote}
-          slots={{
-            editor: <Itinerary trip={trip} api={api} owner={owner} keep={keep} setNote={setNote} setError={setError} onBook={(p) => { setBookingPrefill(p); document.getElementById('g-pack')?.scrollIntoView({ behavior: 'smooth' }) }} setPins={setPins} simple />,
-            explore: <Explore trip={trip} api={api} owner={owner} onTrip={keep} onPins={setPins} setNote={setNote} initialGroup="sights" order={TODO_ORDER} />,
-            money: (owner || member) && (
-              <div className="space-y-4">
-                <Wallet trip={trip} api={api} owner={owner} onTrip={keep} setNote={setNote} money={money} onSpent={onSpent} />
-                <BudgetPlan trip={trip} api={api} owner={owner} onTrip={keep} money={money} onChanged={onSpent} setNote={setNote} />
-                <Budget key={spent} trip={trip} api={api} owner={owner} onTrip={keep} setNote={setNote} compact onChanged={onSpent} />
-              </div>
-            ),
-            pack: (owner || member) && <TripPack trip={trip} api={api} sum={money.sum} setNote={setNote} />,
-            bookings: owner && (
-              <div className="space-y-4">
-                <Bookings trip={trip} api={api} setNote={setNote} prefill={bookingPrefill} onUsedPrefill={() => setBookingPrefill(null)} />
-                <Documents trip={trip} api={api} onTrip={keep} setNote={setNote} />
-              </div>
-            ),
-          }} />
-      ) : (
-        <Tabs tabs={tabs} value={tab} onChange={(t) => { setTab(t); setPins([]); setNote(null) }} />
-      )}
-      {!personal && note && <p className="rounded-xl bg-emerald-500/[0.08] px-3 py-2 text-[13px] text-emerald-200">{note} <button type="button" className="ml-2 text-emerald-300/70 hover:text-white" onClick={() => setNote(null)}>dismiss</button></p>}
+      {note && <p role="status" className="sticky top-16 z-30 rounded-xl bg-emerald-500/[0.12] px-3 py-2 text-[13px] text-emerald-200 backdrop-blur">{note} <button type="button" className="ml-2 text-emerald-300/70 hover:text-white" onClick={() => setNote(null)}>dismiss</button></p>}
       <ErrorNote message={error} />
-
-      {!personal && (
-        <>
-          {tab === 'plan' && owner && trip.phase === 'past' && <Summary trip={trip} api={api} />}
-          {tab === 'plan' && <TripGlance trip={trip} api={api} owner={owner} goTab={setTab} />}
-          {tab === 'bookings' && owner && (
-            <>
-              <Bookings trip={trip} api={api} setNote={setNote} prefill={bookingPrefill} onUsedPrefill={() => setBookingPrefill(null)} />
-              <h2 className="pa-display flex items-center gap-2 pt-2 text-[19px] font-semibold text-white"><FileText className="pa-ink size-4" /> Documents & checklists</h2>
-              <Documents trip={trip} api={api} onTrip={keep} setNote={setNote} />
-            </>
-          )}
-          {tab === 'budget' && <Budget trip={trip} api={api} owner={owner} onTrip={keep} setNote={setNote} />}
-          {['plan', 'explore'].includes(tab) && (
+      {owner && trip.phase === 'past' && <Summary trip={trip} api={api} />}
+      <TripGlance trip={trip} api={api} owner={owner} goTab={() => toBookings()} nudge={false} />
+      <Guidebook trip={trip} api={api} owner={owner} member={member} keep={keep} setNote={setNote}
+        slots={{
+          editor: <Itinerary trip={trip} api={api} owner={owner} keep={keep} setNote={setNote} setError={setError} onBook={toBookings} setPins={setPins} simple />,
+          explore: (
             <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
               <div className="order-2 min-w-0 lg:order-1">
-                {tab === 'plan' && <Itinerary trip={trip} api={api} owner={owner} keep={keep} setNote={setNote} setError={setError} onBook={(p) => { setBookingPrefill(p); setTab('bookings') }} setPins={setPins} />}
-                {tab === 'explore' && <Explore trip={trip} api={api} owner={owner} onTrip={keep} onPins={setPins} setNote={setNote} />}
+                <Explore trip={trip} api={api} owner={owner} onTrip={keep} onPins={setPins} setNote={setNote} initialGroup="sights" order={TODO_ORDER} />
               </div>
-              <div className="order-1 h-[320px] overflow-hidden rounded-2xl border border-white/[0.07] sm:h-[380px] lg:sticky lg:top-22 lg:order-2 lg:h-[calc(100vh-8rem)]">
+              <div className="order-1 h-[320px] overflow-hidden rounded-2xl border border-white/[0.07] sm:h-[380px] lg:sticky lg:top-28 lg:order-2 lg:h-[calc(100vh-10rem)]">
                 <Suspense fallback={<div className="grid size-full place-items-center"><Spinner label="Loading map…" /></div>}>
                   <TripMapFor trip={trip} pins={pins} />
                 </Suspense>
               </div>
             </div>
-          )}
-        </>
-      )}
-      {personal && owner && trip.phase === 'past' && <Summary trip={trip} api={api} />}
-      {owner && <AwayCheck key={trip.id} trip={trip} api={api} setNote={setNote} onDetails={(p) => { setBookingPrefill(p); setTab('bookings') }} />}
+          ),
+          money: (owner || member) && (
+            <div className="space-y-4">
+              <Wallet trip={trip} api={api} owner={owner} onTrip={keep} setNote={setNote} money={money} onSpent={onSpent} />
+              <BudgetPlan trip={trip} api={api} owner={owner} onTrip={keep} money={money} onChanged={onSpent} setNote={setNote} />
+              <Budget key={spent} trip={trip} api={api} owner={owner} onTrip={keep} setNote={setNote} compact onChanged={onSpent} />
+            </div>
+          ),
+          pack: (owner || member) && <TripPack trip={trip} api={api} sum={money.sum} setNote={setNote} />,
+          bookings: owner && (
+            <div className="space-y-4">
+              <Bookings trip={trip} api={api} setNote={setNote} prefill={bookingPrefill} onUsedPrefill={() => setBookingPrefill(null)} />
+              <Documents trip={trip} api={api} onTrip={keep} setNote={setNote} />
+            </div>
+          ),
+        }} />
+      {owner && <AwayCheck key={trip.id} trip={trip} api={api} setNote={setNote} onDetails={toBookings} />}
       {owner && (
         <CompanionDock open={chat} onOpen={setChat}>
-          <Companion trip={trip} api={api} onTrip={keep} setNote={setNote} onPins={(p) => { setPins(p); if (p?.length && tab !== 'plan' && tab !== 'explore') setTab('plan') }} />
+          <Companion trip={trip} api={api} onTrip={keep} setNote={setNote} onPins={(p) => { setPins(p); if (p?.length) openSection('g-nearby') }} />
         </CompanionDock>
       )}
     </div>
   )
 }
 
-/** The travel companion as a button that's there on every tab, opening a panel over the page. */
+/** The travel companion as a button that's always there, opening a panel over the page. */
 function CompanionDock({ open, onOpen, children }) {
   useEffect(() => {
     if (!open) return

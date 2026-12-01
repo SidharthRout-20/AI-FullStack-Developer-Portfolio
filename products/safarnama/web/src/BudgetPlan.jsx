@@ -1,5 +1,5 @@
 /**
- * The budget plan (personal space): the traveller's budget split across stay, getting there and around, food, things
+ * The budget plan: the traveller's budget split across stay, getting there and around, food, things
  * to do, shopping and a buffer, with what each share means day to day (a night's stay, a person's food for a day)
  * and how much of it is spent or booked. The split starts as a suggestion from the server and follows the budget
  * until the traveller changes a line; it is a plan for their money, never a price.
@@ -87,7 +87,7 @@ export function BudgetPlan({ trip, api, owner, onTrip, money, onChanged, setNote
                   <p className="mt-1 min-h-[1.2em] text-[12.5px] font-medium">
                     {r.id === 'lodging' && r.each ? `about ${shortMoney(r.each, cur)} a night` : r.id === 'food' && r.each ? `about ${shortMoney(r.each, cur)} a person a day` : r.id === 'other' ? 'for surprises' : ''}
                   </p>
-                  <div className="mt-2.5 h-1.5 overflow-hidden rounded-full bg-black/10" role="img" aria-label={`${pct}% used`}>
+                  <div className="pc-inset mt-2.5 h-1.5 overflow-hidden rounded-full" role="img" aria-label={`${pct}% used`}>
                     <div className="h-full rounded-full bg-current" style={{ width: `${Math.max(used > 0 ? 3 : 0, pct)}%` }} />
                   </div>
                   <p className="mt-1.5 text-[12px] font-medium opacity-85">

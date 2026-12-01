@@ -200,3 +200,14 @@ def test_manual_reindex_bumps_index_version(client, settings):
     assert report.updated == ["notes.txt"]
     health = client.get("/api/health").json()
     assert health["index_version"] == v0 + 1 and health["last_ingest"]["updated"] == ["notes.txt"]
+
+
+def test_vercel_production_hides_the_api_docs_even_if_environment_says_development(monkeypatch, tmp_path):
+    """ENVIRONMENT=development copied from .env.example must not leave /docs and /openapi.json public in production."""
+    from app.config import Settings
+
+    monkeypatch.setenv("VERCEL_ENV", "production")
+    assert Settings(_env_file=None, environment="development").is_production
+    assert not Settings(_env_file=None, environment="test").is_production  # test runs keep their own mode
+    monkeypatch.setenv("VERCEL_ENV", "preview")
+    assert not Settings(_env_file=None, environment="development").is_production

@@ -63,6 +63,19 @@ class LLM:
         yield await self.complete(system, messages)
 
 
+class CrueltyLLM(LLM):
+    """A model that ignores the prompt and suggests an elephant ride."""
+
+    async def complete(self, system, messages, *, short=False):
+        if "travel guide" in system:
+            g = json.loads(json.dumps(GUIDE))
+            g["destinations"][0]["things"].insert(0, {"name": "Elephant Safari", "type": "adventure",
+                                                      "what": "Guided ride on elephants", "where": "Elephant Village",
+                                                      "cost": {"min": 1500, "max": 2000}})  # fmt: skip
+            return json.dumps(g)
+        return await super().complete(system, messages, short=short)
+
+
 class Tools(FakeTools):
     async def geocode_place(self, query, near):
         if "Nowhere" in query:
@@ -206,3 +219,87 @@ def test_places_missed_while_the_map_was_busy_are_pinned_on_the_next_visit(setti
         assert food["where"] == "Pastéis de Belém" and food["lat"] is not None and g["repairs"] == 1
         assert any(x["lat"] is not None for x in g["destinations"][0]["things"])
         assert c.get(f"{t}/guide", headers=h).json()["guide"]["repairs"] == 1  # nothing left to repair
+
+
+def test_a_map_answer_counts_only_when_it_is_that_place():
+    from safarnama import stops
+
+    assert stops.same_place("Ganga View Café", "Ganga view cafe")  # accents and "Café" don't matter
+    assert stops.same_place("Pure Soul Café", "pure soul")
+    assert not stops.same_place("The Sitting Elephant", "Little Buddha Café")  # another business nearby
+    assert not stops.same_place("Laxman Jhula market", "Rishikesh Hostel")
+    assert not stops.same_place("Restaurant", "Spice Restaurant")  # a generic word is no name
+    assert not stops.same_place("The Cafe", "The Cafe")
+    assert stops.related("Beatles Ashram", "Chaurasi Kutia", "Visit to Beatles Ashram (Chaurasi Kutia)")
+    assert stops.related("Neer Gahr Waterfall", "Neer Garh", "Neer Garh Waterfall Trek")
+    assert not stops.related("Rishikesh-Devprayag New Line", "Shivpuri Rapids", "White-water Rafting", town="Rishikesh")
+    assert not stops.related("Rishikesh Hostel", "Lakshman Jhula", "Lakshman Jhula Walk", town="Rishikesh")
+
+
+class WrongNeighbourTools(Tools):
+    """A map that answers every eatery search with the café next door."""
+
+    async def geocode_place(self, query, near):
+        hit = await super().geocode_place(query, near)
+        return hit and {**hit, "name": "Café Next Door"} if "Belém" in query else hit
+
+
+def test_an_eatery_never_gets_another_business_pin(settings):
+    app = create_app(settings, llm_factory=lambda _: LLM(), tools=WrongNeighbourTools())
+    with TestClient(app) as c:
+        h = owner(c)
+        trip = c.post("/api/trips", json={"destinations": [{"name": "Lisbon", "days": 2}], "start_date": "2030-05-01"},
+                      headers=h).json()  # fmt: skip
+        g = c.post(f"/api/trips/{trip['id']}/guide", json={}, headers=h).json()["guide"]
+        nata = next(f for f in g["destinations"][0]["food"] if f["dish"] == "Pastel de nata")
+        assert nata["where"] == "" and nata["lat"] is None and nata["where_unchecked"] == "Pastéis de Belém"
+
+
+def test_every_model_task_safarnaama_uses_is_declared():
+    """An undeclared task gets the router's generic default (no JSON mode, default output budget)."""
+    import re
+    from pathlib import Path
+
+    from appcore.llm.classify import TASKS
+    from safarnama import tasks  # noqa: F401 - registers the tasks
+
+    src = Path(trip_guide.__file__).parent
+    used = {m for f in src.glob("*.py") for m in re.findall(r'task="(tripweaver\.[a-z_]+)"', f.read_text("utf-8"))}
+    assert used and used <= set(TASKS), sorted(used - set(TASKS))
+
+
+def test_the_stay_level_the_owner_picks_is_saved_on_the_trip_for_everyone(env):
+    c, _ = env
+    h = owner(c)
+    trip = c.post("/api/trips", json={"destinations": [{"name": "Lisbon", "days": 3}], "start_date": "2030-05-01",
+                                      "travellers": 2, "budget": 90000, "currency": "INR"}, headers=h).json()  # fmt: skip
+    t = f"/api/trips/{trip['id']}"
+    est = c.post(f"{t}/guide", json={}, headers=h).json()["estimate"]
+    other = next(x for x in est["levels"] if x != est["chosen"])
+    assert est["picked"] is False and est["suggested"] == est["chosen"]
+    assert c.patch(t, json={"stay_level": other}, headers=h).json()["stay_level"] == other
+    est = c.get(f"{t}/guide", headers=h).json()["estimate"]
+    assert est["chosen"] == other and est["picked"] is True
+    share = c.post(f"{t}/share/rotate", headers=h).json()["share_key"]
+    # a travel companion with the share link sees the same level
+    assert c.get(f"{t}/guide", headers={"X-Trip-Share": share}).json()["estimate"]["chosen"] == other
+    c.patch(t, json={"stay_level": "auto"}, headers=h)
+    est = c.get(f"{t}/guide", headers=h).json()["estimate"]
+    assert est["picked"] is False and est["chosen"] == est["suggested"]
+    assert c.patch(t, json={"stay_level": "palace"}, headers=h).status_code == 422
+
+
+def test_the_guide_never_suggests_riding_or_watching_exploited_animals(settings):
+    assert trip_guide.humane({"destinations": [{"things": [
+        {"name": "Elephant Safari"}, {"name": "Amber Fort elephant ride"}, {"name": "Riding an elephant at Amer"},
+        {"name": "Snake charmer show"}, {"name": "Tiger safari", "what": "Jeep safari in the park"},
+        {"name": "Elephant Conservation Centre", "what": "Watch rescued elephants from the viewing deck"},
+    ]}]}) == 4  # fmt: skip
+    app = create_app(settings, llm_factory=lambda _: CrueltyLLM(), tools=Tools())
+    with TestClient(app) as c:
+        h = owner(c)
+        trip = c.post("/api/trips", json={"destinations": [{"name": "Lisbon", "days": 2}], "start_date": "2030-05-01"},
+                      headers=h).json()  # fmt: skip
+        g = c.post(f"/api/trips/{trip['id']}/guide", json={}, headers=h).json()["guide"]
+        names = [t["name"] for t in g["destinations"][0]["things"]]
+        assert "Elephant Safari" not in names and "Tram 28 ride" in names

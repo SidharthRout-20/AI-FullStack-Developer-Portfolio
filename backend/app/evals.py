@@ -35,6 +35,7 @@ from app.efi.parsers import parse_log
 from app.keeper.tools import ToolBox, rule_tool
 from app.products.codelens import chunk_generic, chunk_python, code_tokens
 from app.rag.retriever import reciprocal_rank_fusion
+from app.traffic import SOURCE
 from appcore.docstore import DocStore
 from appcore.llm.structured import extract_json, salvage_json
 from appcore.security import limiter
@@ -625,7 +626,19 @@ def _prior(store: DocStore, s: Suite) -> Answers | None:
 
 
 def _public(doc: dict[str, Any]) -> dict[str, Any]:
-    return {k: v for k, v in doc.items() if k not in ("answers", "fingerprint")}
+    return {k: v for k, v in _honest(doc).items() if k not in ("answers", "fingerprint")}
+
+
+def _honest(doc: dict[str, Any]) -> dict[str, Any]:
+    """Model runs stored before refused calls were set aside ("measured" didn't exist yet) scored the offline
+    fallback as if it were the model's answer: 0/12 when the free tier refused every call. They are shown as not
+    measured, never as the model's accuracy, and they don't count in trends."""
+    legacy = doc.get("kind") == "model" and "measured" not in doc and doc.get("value") is not None
+    if legacy and float((doc.get("extra") or {}).get("fallback_rate") or 0) > 0:
+        extra = {k: v for k, v in (doc.get("extra") or {}).items() if k not in ("p50_ms", "p95_ms")}  # refusals' 1 ms
+        return {**doc, "value": None, "status": "unmeasured", "passed": 0, "measured": 0, "failures": [], "extra": extra,
+                "note": "Scored before refused model calls were set aside; not a measurement of the model."}  # fmt: skip
+    return doc
 
 
 def _meta(s: Suite) -> dict[str, Any]:
@@ -652,7 +665,7 @@ def _trends(docs: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     """Per suite, the last runs oldest→newest, the change since the previous run, and whether it is a regression
     (a drop of 5 points or more between two measured runs)."""
     runs: dict[str, list[dict[str, Any]]] = {}
-    for d in docs:  # newest first
+    for d in map(_honest, docs):  # newest first
         if d.get("value") is not None and d.get("status") in ("ok", "partial"):
             runs.setdefault(d["suite"], []).append(d)
     out = {}
@@ -688,7 +701,7 @@ def history(
     request: Request, suite: str = Query(..., max_length=40, pattern=r"^[a-z.]+$"), limit: int = Query(30, ge=1, le=200)
 ) -> dict[str, Any]:
     """Every stored run of one suite, newest first: the audit trail behind each number on the Quality page."""
-    rows = [d for d in _store(request).list("results", limit=2000) if d.get("suite") == suite][:limit]
+    rows = [_honest(d) for d in _store(request).list("results", limit=2000) if d.get("suite") == suite][:limit]
     keep = ("ran_at", "value", "status", "passed", "total", "measured", "ms")
     return {"suite": suite, "runs": [{**{k: d.get(k) for k in keep},
             "ci95": (d.get("extra") or {}).get("ci95"), "macro_f1": (d.get("extra") or {}).get("macro_f1"),
@@ -714,10 +727,12 @@ async def run(request: Request, body: RunIn) -> dict[str, Any]:
         try:
             prior = _prior(store, s) if body.resume and s.kind == "model" else None
             token = FREE_ONLY.set(True)  # never on the owner's paid budget, whoever presses "Run"
+            tagged = SOURCE.set("eval")  # its model calls are kept apart from live traffic (app/traffic.py)
             try:
                 r = await (s.run(request, prior) if prior else s.run(request))
             finally:
                 FREE_ONLY.reset(token)
+                SOURCE.reset(tagged)
             status = r.pop("status", "ok")  # model suites: ok | partial (some cases not measured) | unmeasured
         except Exception as exc:  # noqa: BLE001 - a broken suite is reported, not hidden
             r, status = (
