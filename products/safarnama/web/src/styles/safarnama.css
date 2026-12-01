@@ -201,4 +201,59 @@
 .pc-pill { background: #1f1f1f; color: #fff; transition: opacity 0.2s; }
 .pc-pill:hover:not(:disabled) { opacity: 0.85; }
 .pc-chip { display: inline-flex; align-items: center; gap: 5px; border-radius: 999px; padding: 5px 11px; font-size: 12.5px; font-weight: 600; background: rgb(0 0 0 / 0.08); }
+/* Wells and bars inside a card (icon circles, a day's stops, the cost meter's track, range and budget mark) */
+.pc-inset { background: rgb(0 0 0 / 0.1); }
+.pc-inset-soft { background: rgb(0 0 0 / 0.07); }
+.pc-bar { background: rgb(31 31 31 / 0.8); }
+.pc-mark { background: #1f1f1f; }
+/* A chosen card (the stay level, a budget level) is outlined. Done here because the card's own shadow (unlayered CSS)
+ * would otherwise win over a Tailwind ring utility and hide it. */
+.pc-card:is([aria-checked='true'], [aria-pressed='true']) { box-shadow: 0 0 0 3px var(--pl-ink, #1f1f1f), 0 26px 50px -26px rgb(0 0 0 / 0.38); }
 @media (prefers-reduced-motion: reduce) { .pc-card, .pc-card:hover { transition: none; transform: none !important; } }
+
+/* ─── The guide in the Studio (and on Safarnaama's own site) ─────────────────────────────────────────────────────
+ * The same guide as the personal space (Guidebook.jsx), in the Studio's look: level glass cards with a hairline edge,
+ * tinted with Safarnaama's golden-hour colours (saffron, coral, rose, and a sky blue for contrast) mixed into the
+ * theme's own card surface, so light and dark both work; the travelogue serif for headings; saffron action pills.
+ * Text on the cards is the theme's foreground (--color-white is the foreground in every theme). */
+:root:not([data-pa-theme='personal']) [data-product='safarnama'] {
+  --pc-1: color-mix(in oklab, #f59e0b 15%, var(--color-ink-900));
+  --pc-2: color-mix(in oklab, #f97316 15%, var(--color-ink-900));
+  --pc-3: color-mix(in oklab, #f43f5e 13%, var(--color-ink-900));
+  --pc-4: color-mix(in oklab, #0ea5e9 13%, var(--color-ink-900));
+  --pc-on-1: var(--color-white); --pc-on-2: var(--color-white); --pc-on-3: var(--color-white); --pc-on-4: var(--color-white);
+  --pl-ink: var(--pa-ink); /* the ring on a chosen card, the wallet's bar */
+}
+:root:not([data-pa-theme='personal']) [data-product='safarnama'] .pc-card {
+  transform: none !important; border-radius: 24px; border: 1px solid var(--hairline);
+  box-shadow: 0 18px 40px -30px rgb(0 0 0 / 0.55); transition: transform 0.25s ease, box-shadow 0.25s ease;
+}
+:root:not([data-pa-theme='personal']) [data-product='safarnama'] .pc-card:hover {
+  transform: translateY(-3px) !important; box-shadow: 0 24px 46px -28px rgb(0 0 0 / 0.6);
+}
+:root:not([data-pa-theme='personal']) [data-product='safarnama'] .pc-card:is([aria-checked='true'], [aria-pressed='true']) {
+  border-color: var(--pa-ink); box-shadow: 0 0 0 1.5px var(--pa-ink), 0 18px 40px -30px rgb(0 0 0 / 0.55);
+}
+:root:not([data-pa-theme='personal']) [data-product='safarnama'] .pc-head {
+  font-family: 'Fraunces Variable', 'Iowan Old Style', Georgia, serif; font-optical-sizing: auto; font-weight: 600;
+  font-variation-settings: 'SOFT' 50, 'WONK' 0; letter-spacing: -0.02em;
+}
+:root:not([data-pa-theme='personal']) [data-product='safarnama'] .pc-kicker {
+  font-family: Inter, system-ui, sans-serif; font-size: 12px; font-weight: 600; letter-spacing: 0.16em;
+  text-transform: uppercase; color: var(--pa-ink);
+}
+:root:not([data-pa-theme='personal']) [data-product='safarnama'] .pc-pill { background: var(--pa-solid); color: #fff; }
+:root:not([data-pa-theme='personal']) [data-product='safarnama'] .pc-chip { background: color-mix(in oklab, currentColor 11%, transparent); }
+:root:not([data-pa-theme='personal']) [data-product='safarnama'] .pc-round {
+  background: color-mix(in oklab, var(--color-white) 8%, transparent); color: var(--color-white);
+}
+:root:not([data-pa-theme='personal']) [data-product='safarnama'] .pc-round:hover:not(:disabled) {
+  background: color-mix(in oklab, var(--color-white) 14%, transparent);
+}
+:root:not([data-pa-theme='personal']) [data-product='safarnama'] .pc-inset { background: color-mix(in oklab, currentColor 10%, transparent); }
+:root:not([data-pa-theme='personal']) [data-product='safarnama'] .pc-inset-soft { background: color-mix(in oklab, currentColor 6%, transparent); }
+:root:not([data-pa-theme='personal']) [data-product='safarnama'] .pc-bar { background: linear-gradient(90deg, var(--pa-1), var(--pa-2), var(--pa-3)); }
+:root:not([data-pa-theme='personal']) [data-product='safarnama'] .pc-mark { background: var(--color-white); }
+@media (prefers-reduced-motion: reduce) {
+  :root:not([data-pa-theme='personal']) [data-product='safarnama'] .pc-card:hover { transform: none !important; }
+}

@@ -92,6 +92,24 @@ class DocStore:
         with self.db.tx() as c:
             return [self._doc(r) for r in c.execute(sql, args).fetchall()]
 
+    def append(self, collection: str, data: dict[str, Any], *, id: str) -> None:
+        """Insert a new document without reading it back (one round trip): for logs written on a hot path."""
+        now = now_iso()
+        with self.db.tx() as c:
+            c.execute(
+                "INSERT INTO {docs}(collection, id, parent, data, created_at, updated_at) VALUES(?,?,?,?,?,?) "
+                "ON CONFLICT(collection, id) DO NOTHING",
+                (collection, id, None, json.dumps(data, ensure_ascii=False, default=str), now, now),
+            )
+
+    def prune(self, collection: str, older_than: str) -> int:
+        """Delete a collection's documents last written before `older_than` (ISO time): a retention policy for logs.
+        Returns how many went."""
+        with self.db.tx() as c:
+            return c.execute(
+                "DELETE FROM {docs} WHERE collection = ? AND updated_at < ?", (collection, older_than)
+            ).rowcount
+
     def delete(self, collection: str, doc_id: str) -> bool:
         with self.db.tx() as c:
             n = c.execute("DELETE FROM {docs} WHERE collection = ? AND id = ?", (collection, doc_id)).rowcount

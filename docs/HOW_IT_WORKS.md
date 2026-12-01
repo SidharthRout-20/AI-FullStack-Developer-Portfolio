@@ -3,7 +3,8 @@
 This is the explainer for the whole application: what happens on a request, how the backend and frontend are put
 together, and the methods behind the parts people ask about (the card shuffle, the product strip, Tara's routing, the
 evals). It is written for engineers and for walking someone through the code. File paths are relative to the repository
-root.
+root. What is stored where, who can see it and how the network is protected is in
+[SECURITY_AND_DATA.md](SECURITY_AND_DATA.md).
 
 - [1. The big picture](#1-the-big-picture)
 - [2. Frontend](#2-frontend)
@@ -26,6 +27,7 @@ root.
   - [3.10 CodeLens hand-over readiness](#310-codelens-hand-over-readiness)
   - [3.11 Safarnaama's travel guide and what a trip will cost](#311-safarnaamas-travel-guide-and-what-a-trip-will-cost)
   - [3.12 Live hotel prices and booking (LiteAPI)](#312-live-hotel-prices-and-booking-liteapi)
+  - [3.13 Live traffic: every model call, kept](#313-live-traffic-every-model-call-kept)
 - [4. Running and testing it](#4-running-and-testing-it)
 - [5. What's next for Tara](#5-whats-next-for-tara)
 
@@ -236,6 +238,9 @@ Only when the site is in the personal skin (`useSkin() === 'personal'`); the Stu
   - **Cards:** each suite shows its score with a 95% interval, macro-F1 or ranking metrics, a trend line, the change since the last run, and a regression flag.
   - **History:** a chart (with the interval as a band) and a table of every run.
   - **Security:** a panel lists each control and the standard it answers to.
+  - **Live traffic:** real use, not labelled cases. Per product and feature, for the last 24 hours, 7 or 30 days:
+    model calls, how many were answered, latency p50 / p95, fallbacks and free-tier refusals, plus the most recent
+    calls (metadata only). It follows the product tabs. See 3.13.
 - **Insights** (`site/InsightsPage.jsx`, `/insights`, owner key): visits, sources, products, devices, advice computed
   from those numbers, and tagged share links.
 - **Control room** (`site/ControlPage.jsx`, `/control`, owner key): the AI provider and budget, product switches, Tara's
@@ -250,20 +255,29 @@ Only when the site is in the personal skin (`useSkin() === 'personal'`); the Stu
   season, with search (by name, then state or country, then theme; accents ignored) and filters (India, Abroad,
   Beaches, Hills, Heritage, Spiritual, Food). Anything not listed can still be typed. Every name was checked against
   the geocoder. Places without a bundled photo show their colour tile.
-- **In the personal space** (`skin.js`, `usePersonal()` watches `<html data-skin>`), Safarnaama is budget-first:
-  tell it where, when, who and the budget, and it lays out the whole trip.
-  - **The personal space's look.** Plain paper (or near-black), Oswald uppercase headings, ink pills and bright,
-    slightly tilted colour cards in the personal space's palettes; the same palette button recolours them
-    (`PaletteButton.jsx`, saved per browser). It re-maps the colour tokens the light theme uses on
-    `<html data-pa-theme="personal">` and restyles the shared primitives through stable `ui-*` class hooks
-    (`packages/web-core/src/ui.jsx`: `ui-card`, `ui-tab`, `ui-btn-primary`…), so no product component carries its own
-    copy of the theme. The trip hero, the wallet, the budget plan, places and trips are colour cards like the personal
-    space's.
+- **Budget-first in both skins.** Tell it where, when, who and the budget, and it lays out the whole trip. The Studio
+  and the personal space run the same screens (Quick Plan with the budget step, the guidebook, the trip pack); only the
+  look differs, and only in CSS (`styles/safarnama.css`).
+  - **The personal space's look** (`skin.js`, `usePersonal()` watches `<html data-skin>`). Plain paper (or
+    near-black), Oswald uppercase headings, ink pills and bright, slightly tilted colour cards in the personal space's
+    palettes; the same palette button recolours them (`PaletteButton.jsx`, saved per browser). It re-maps the colour
+    tokens the light theme uses on `<html data-pa-theme="personal">` and restyles the shared primitives through stable
+    `ui-*` class hooks (`packages/web-core/src/ui.jsx`: `ui-card`, `ui-tab`, `ui-btn-primary`…), so no product
+    component carries its own copy of the theme. The trip hero, the wallet, the budget plan, places and trips are
+    colour cards like the personal space's.
+  - **The Studio's look.** The same building blocks (`pc-card`, `pc-head`, `pc-pill`, `pc-chip`, `pc-round`, and the
+    wells and bars `pc-inset`, `pc-bar`, `pc-mark`) restyled when the personal theme is off: level glass cards with a
+    hairline edge, tinted with Safarnaama's golden-hour colours (saffron, coral, rose, sky) mixed into the theme's own
+    card surface (`color-mix` with `--color-ink-900`), so light and dark both work; text in the theme's foreground;
+    the travelogue serif (Fraunces) for headings and small saffron kickers; saffron action pills. The trip hero keeps
+    its photo. A chosen card (stay level, budget level) is outlined in both looks.
   - **The budget step.** The last Quick Plan step leads with the budget: one number for the whole trip, or a spending
     level (easy, comfortable, treat yourselves: a person a day × people × days) that fills it in, and optionally where
     the trip starts (for the fares to get there). The planner then plans to that level (see 3.8).
-  - **The trip is a guidebook, not tabs** (`Guidebook.jsx`): one page a traveller scrolls like a local guide talking
-    them through the trip, with sticky chapter pills (Stay · Days · Eat · Do · Getting around · Money · Take it):
+  - **The trip is a guidebook, not tabs** (`Guidebook.jsx`, in both skins; the Studio's old Plan / Explore /
+    Bookings / Budget tabs are gone): one page a traveller scrolls like a local guide talking them through the trip,
+    with sticky chapter pills (Stay · Days · Eat · Do · Getting around · Money · Take it). Above it, during a trip,
+    "Today · next up" and heavy-rain or heat warnings from the forecast (`TripGlance`):
     - **What it'll likely cost:** the total at the chosen stay level (stay, food, getting around, things to do,
       getting there) against the budget, with "fits", "tight" or "over by"; it moves as the level changes.
     - **Pick your kind of stay:** Budget / Comfort / Treat, each with what a room usually costs a night there and the
@@ -279,6 +293,10 @@ Only when the site is in the personal skin (`useSkin() === 'personal'`); the Stu
     - **Getting there and around:** fares for the ways to get around, local tips, and the ways to get there from the
       starting city (asked in the planner, or added here).
     - **Money** (wallet, budget plan, expenses) and **Take it with you** (the trip pack, bookings and documents).
+    - **Folds** (*Change the plan*, *Browse everything nearby*, *Bookings and documents*) build their content the
+      first time they open and keep it. *Browse everything nearby* has the trip map beside the list (a map can't
+      measure itself inside a closed fold, hence the lazy build); the companion's places and "Book" from a stop open
+      the right fold and scroll to it.
     Costs are typical prices for the season from the guide (3.11), marked with ≈ and never shown as live prices.
   - **The trip pack** (`packHtml.js`, `TripPack.jsx`): everything in one self-contained web page to download, print
     or save as a PDF, or share from a phone (Web Share with the file). What it'll likely cost, the guide's stay levels,
@@ -318,7 +336,12 @@ FastAPI with Pydantic v2 (`backend/app`), the shared core in `packages/py-core` 
   3. GZip, except live event streams.
   4. Errors returned as JSON.
   5. **ProductGate**: a product paused in the control room answers 503.
-- **Rate limits** (`slowapi`) sit on every endpoint that costs money or can be abused.
+- **Rate limits** (`slowapi`) sit on every endpoint that costs money or can be abused. They are counted per server
+  instance (in memory), so on serverless hosting a burst spread across instances can get more through; a shared
+  counter (Redis) would make them global.
+- **Production mode** (`CoreSettings.is_production`): `ENVIRONMENT=production`, or Vercel's own
+  `VERCEL_ENV=production` even when `ENVIRONMENT=development` was copied from `.env.example`. It hides `/docs` and
+  `/openapi.json` and adds HSTS. `ENVIRONMENT=test` always wins.
 - **Storage.** `appcore.docstore.DocStore` is one JSON document table that runs on SQLite locally and Postgres (Neon) in production, chosen by `DATABASE_URL`.
 
 ### 3.2 The model layer: router, switch and budget
@@ -398,6 +421,8 @@ hand-off with its link already filled in, e.g. `/safarnaama?to=Bengaluru`).
   Safarnaama place detection, Jasoos log parsing, JSON recovery and the security controls.
 - **Model evals** call the live model on labelled sets (routing, emotion, persona).
   - **What's scored:** only cases the model actually answered; a refused call is "not measured", never "wrong".
+    Runs stored before this rule (they have no `measured` count and some fallback) read back as not measured, with
+    a note, and stay out of trends (`_honest`): they scored the offline rules as if they were the model.
   - **Pacing:** calls run one at a time and honour the provider's retry hints.
   - **Resuming:** a partial run can be continued for just the refused cases.
 - **Statistics enterprises use.**
@@ -556,15 +581,38 @@ estimated, every finding names its files.
   with fares; a day's food and local transport; tips; the ways to get there from the starting city; and the usual fee
   of every planned stop. Amounts are typical ranges for the travel month in the traveller's currency, labelled as
   estimates; the prompt forbids claims about availability, ratings or opening hours, and anything that exploits
-  animals.
-- **Checked on the map.** Every named place is looked up near its destination (the same lookups as planned stops,
-  simplest forms and the thing's own name as fallbacks). A food place the map can't find loses its name (the dish
-  stays); a thing to do keeps no pin and can't be added to a day.
+  animals. That last rule is also enforced in code (`guide.humane`): elephant rides, safaris and baths, animal shows,
+  snake charmers, dancing bears and tiger selfies are dropped from a new guide whatever the model wrote (a prompt is
+  not a guarantee: a Jaipur guide in testing suggested an "Elephant Safari"). Jeep and boat wildlife safaris stay.
+- **Checked on the map.** Every named place is looked up near its destination (`guide._queries`, at most four
+  searches, fewest first): the bare name with Photon limited to a box of about 30 km around the destination
+  ("Chotiwala" finds the café; "Chotiwala, Rishikesh" misses it, because the map files it under the neighbouring
+  area), then "name, town" forms, then the activity's own name.
+  - **Only the right place counts.** An eatery's pin is kept only when the map's answer has its name
+    (`stops.same_place`: most of the distinctive words match, accents and "Café"/"Restaurant" ignored), so it never
+    gets the café next door's pin. A thing to do needs at least one place word in common with it (`stops.related`;
+    the town's name doesn't count), so rafting is never pinned to a railway line "near the rapids". A rejected answer
+    falls through to the next search.
+  - **Unfound:** a food place the map can't find loses its name (the dish stays; the name is kept aside, unshown,
+    for a later check); a thing to do keeps no pin and can't be added to a day.
+  - **Shared lookup cache.** Found places are kept in the trips database for 30 days, and "not on the map" for 3 (only
+    when every service asked actually answered; a refusal is never kept). Serverless instances start with empty
+    memory and the free map services throttle shared hosts, so a place one traveller's guide found is found again
+    for the next without asking the map service (`Tools.remember_in`, collection `geo`, keyed by a hash of the
+    search and the rounded position).
+  - **Busy map service:** a guide with most places unpinned is checked again on the next visits (at most twice),
+    and the page re-reads it once after 15 s.
+- **The model task** `tripweaver.guide` is declared (complex planning, JSON mode, 5,000 output tokens); a test fails
+  if any `task="tripweaver.…"` in the code is undeclared, since an undeclared task gets the router's generic default.
 - **What the trip will cost** (`estimate`): stay = rooms for two × nights × that level's room price per destination
   (the last day is the day you leave); food and local transport per day; the planned stops' fees (per person, per
   group or free; meals count as food); getting there and back the cheapest sensible way. Without a level chosen, the
   most comfortable one the budget surely covers is picked, else the one most likely to fit. The guide may name a place
   more fully than the trip ("Manali, Himachal Pradesh"): it is matched by name, then by position.
+- **The stay level is saved on the trip.** The owner's pick (`PATCH /api/trips/{id}` with `stay_level`: `budget`,
+  `mid`, `premium`, or `auto` for the budget's suggestion) is stored with the trip, so everyone it's shared with sees
+  the same estimate and the trip pack follows it. The estimate says which level is `chosen`, which the budget
+  `suggested`, and whether it was `picked`. Anyone else's pick stays a private "what if" in their browser.
 - **Adding to a day** places the stop after the day's last one, keeps its usual cost with the new stop, and refuses
   a place already planned within about 150 m (under another name).
 - The planner's meal filler no longer doubles a meal the model already planned ("Lunch at…" at 11:30 counts).
@@ -592,6 +640,26 @@ Phase 1: live prices in Safarnaama, booking on Nuitee's whitelabel site.
   panel is hidden and the endpoint answers 503. The guide endpoints report `live: {enabled, sandbox, booking_site}` so
   the page knows without spending a search.
 - **Tests** mock LiteAPI (`httpx.MockTransport`): no live calls.
+
+### 3.13 Live traffic: every model call, kept
+
+`backend/app/traffic.py`; `GET /api/evals/traffic?days=7` (public: metadata only).
+
+- **Where it comes from.** The router reports every finished model call to one sink
+  (`appcore.llm.set_call_sink`, set at startup): success, empty answer, free tier refused, provider error, stream cut
+  off. Calls to the paid provider are reported the same way by the switch (`report_call`). A sink error is swallowed:
+  the log never breaks a request.
+- **What a row holds:** time, product and feature (`keeper.chat` → Tara), model, outcome, error kind, whether it fell
+  back, attempts, latency, tokens (estimated when the provider didn't report them), complexity. Never the prompt, the
+  answer, or who asked. One insert per call (`DocStore.append`, no read-back), in the `evals` store (`calls`
+  collection): Postgres in production.
+- **Evals kept apart.** Calls made inside an eval run are tagged `source="eval"` (a context variable set next to
+  `FREE_ONLY`), so labelled-set runs never inflate live numbers.
+- **Retention:** 30 days; older rows are pruned now and then as rows are written (`DocStore.prune`).
+- **The summary:** per product and per feature, calls, answered rate, p50 / p95 latency of answered calls, fallback
+  rate, free-tier refusals, tokens; calls per day; the last 25 calls. This is the number to watch for "how is it doing
+  on real queries": the eval suites say how good answers are on labelled cases, this says how reliably and quickly
+  people got answers.
 
 ---
 

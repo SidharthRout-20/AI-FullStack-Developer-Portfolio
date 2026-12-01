@@ -1,5 +1,5 @@
 /**
- * The trip wallet (personal space): the three numbers a traveller actually checks — what's free to spend, what that
+ * The trip wallet: the three numbers a traveller actually checks — what's free to spend, what that
  * means a day, and what's been spent — and a one-line way to log a spend. The budget plan (BudgetPlan.jsx) shows how
  * the budget splits. Nothing here is a price Safarnaama made up.
  */

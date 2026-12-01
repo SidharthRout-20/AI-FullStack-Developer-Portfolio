@@ -180,6 +180,7 @@ export function QualityPage() {
         </section>
 
         <HistoryPanel suites={shown} />
+        <TrafficPanel product={product} />
         {results['platform.security'] && <SecurityPanel r={results['platform.security']} />}
         <Standards />
 
@@ -238,7 +239,7 @@ function SuiteCard({ s, r }) {
         <Item k="Metric" v={s.metric} />
         <Item k="Cases" v={!r ? `${s.size}` : r.measured != null && r.measured < r.total ? `${r.passed}/${r.measured} measured (of ${r.total})` : `${r.passed}/${r.total}`} />
         {r?.status === 'partial' && <Item k="Not measured" v={`${r.total - r.measured} (free-tier limit reached; run again later)`} />}
-        {r?.status === 'unmeasured' && <Item k="Status" v="Not measured: the model was unavailable (free-tier limit). Nothing was scored." />}
+        {r?.status === 'unmeasured' && <Item k="Status" v={r.note ?? 'Not measured: the model was unavailable (free-tier limit). Nothing was scored.'} />}
         <Item k="Last run" v={r ? ago(r.ran_at) : 'not run yet'} />
         {extra.ci95 && <Item k="95% interval" v={`${pct(extra.ci95[0])} – ${pct(extra.ci95[1])}`} />}
         {extra.macro_f1 != null && <Item k="Macro-F1" v={pct(extra.macro_f1)} />}
@@ -392,6 +393,130 @@ function RunTable({ rows }) {
         </tbody>
       </table>
     </div>
+  )
+}
+
+const ms = (v) => (v == null ? '—' : v >= 1000 ? `${(v / 1000).toFixed(1)} s` : `${v} ms`)
+const TRAFFIC_PRODUCT = { tara: 'tara', codelens: 'codelens', safarnaama: 'safarnaama', jasoos: 'jasoos' }
+const OUTCOME = { ok: 'Answered', empty: 'Empty answer', no_compatible_model: 'Free tier busy', error: 'Error', stream_interrupted: 'Cut off' }
+
+/**
+ * Live traffic: real model calls from people using the products (not the labelled eval cases), from the call log
+ * the backend keeps in its database. Metadata only: no prompts, answers or identities are kept.
+ */
+function TrafficPanel({ product }) {
+  const [days, setDays] = useState(7)
+  const [data, setData] = useState(null)
+  const [open, setOpen] = useState(null)
+  useEffect(() => {
+    let live = true
+    api(`/traffic?days=${days}`)
+      .then((d) => live && setData(d))
+      .catch(() => live && setData({ failed: true }))
+    return () => {
+      live = false
+    }
+  }, [days])
+  const only = TRAFFIC_PRODUCT[product]
+  const rows = (data?.products ?? []).filter((p) => !only || p.id === only)
+  const recent = (data?.recent ?? []).filter((c) => !only || c.product === only)
+  const total = only ? rows[0] ?? { calls: 0 } : data?.total
+  return (
+    <section aria-labelledby="traffic-title" className="mt-10 rounded-3xl border border-white/[0.07] bg-ink-900/60 p-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h2 id="traffic-title" className="flex items-center gap-2 text-[16px] font-semibold text-white"><Activity className="size-4 text-cyan-300" /> Live traffic</h2>
+        <div role="tablist" aria-label="Period" className="flex gap-1 rounded-xl border border-white/[0.07] p-0.5">
+          {[1, 7, 30].map((d) => (
+            <button key={d} type="button" role="tab" aria-selected={days === d} onClick={() => setDays(d)}
+              className={`rounded-lg px-2.5 py-1 text-[12px] font-medium ${days === d ? 'bg-white/[0.1] text-white' : 'text-ink-400 hover:text-white'}`}>
+              {d === 1 ? '24 h' : `${d} days`}
+            </button>
+          ))}
+        </div>
+      </div>
+      <p className="mt-1 text-[12.5px] text-ink-400">Every model call people make in the products, kept in the database: how many, how many were answered, how long they took. Metadata only (no prompts, answers or who asked), kept {data?.kept_days ?? 30} days. Eval runs are counted separately.</p>
+      {data == null ? (
+        <p className="mt-4 text-[13px] text-ink-500">Loading…</p>
+      ) : data.failed ? (
+        <p className="mt-4 text-[13px] text-ink-500">This backend doesn't log live traffic yet (it's an older deployment).</p>
+      ) : !total?.calls ? (
+        <p className="mt-4 text-[13px] text-ink-500">No model calls in this period yet. Numbers appear here as people use the products.</p>
+      ) : (
+        <>
+          <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <Stat icon={Activity} label="Model calls" value={total.calls} tone="text-white" hint={`${only ? NAME[only] : 'all products'}, ${days === 1 ? 'last 24 h' : `last ${days} days`}`} />
+            <Stat icon={Check} label="Answered" value={pct(total.success_rate)} tone={tone(total.success_rate)} hint={`${total.refused_free_tier} refused by the free tier`} />
+            <Stat icon={Timer} label="Latency p50 / p95" value={`${ms(total.p50_ms)} / ${ms(total.p95_ms)}`} tone="text-white" hint="answered calls" />
+            <Stat icon={Cpu} label="Fell back to another model" value={pct(total.fallback_rate)} tone="text-white" hint={total.avg_tokens ? `≈ ${total.avg_tokens} tokens a call` : 'tokens not reported'} />
+          </div>
+          <div className="mt-4 overflow-x-auto rounded-xl border border-white/[0.06]">
+            <table className="w-full min-w-[560px] text-left text-[12px]">
+              <thead className="bg-ink-900 text-ink-500">
+                <tr><th className="px-3 py-1.5 font-medium">Product · feature</th><th className="px-3 py-1.5 font-medium">Calls</th><th className="px-3 py-1.5 font-medium">Answered</th><th className="px-3 py-1.5 font-medium">p50 / p95</th><th className="px-3 py-1.5 font-medium">Fallbacks</th><th className="px-3 py-1.5 font-medium">Free tier busy</th></tr>
+              </thead>
+              <tbody>
+                {rows.map((p) => (
+                  <TrafficRows key={p.id} p={p} open={open === p.id} onToggle={() => setOpen((o) => (o === p.id ? null : p.id))} />
+                ))}
+              </tbody>
+            </table>
+          </div>
+          {recent.length > 0 && (
+            <details className="mt-3">
+              <summary className="cursor-pointer text-[12.5px] text-ink-300 hover:text-white">Most recent calls</summary>
+              <div className="mt-2 max-h-64 overflow-auto rounded-xl border border-white/[0.06]">
+                <table className="w-full text-left text-[12px]">
+                  <thead className="sticky top-0 bg-ink-900 text-ink-500">
+                    <tr><th className="px-3 py-1.5 font-medium">When</th><th className="px-3 py-1.5 font-medium">Feature</th><th className="px-3 py-1.5 font-medium">Model</th><th className="px-3 py-1.5 font-medium">Outcome</th><th className="px-3 py-1.5 font-medium">Time</th></tr>
+                  </thead>
+                  <tbody>
+                    {recent.map((c, i) => (
+                      <tr key={`${c.at}-${i}`} className="border-t border-white/[0.05] text-ink-200">
+                        <td className="px-3 py-1.5 whitespace-nowrap">{new Date(c.at).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}</td>
+                        <td className="px-3 py-1.5">{c.task}</td>
+                        <td className="px-3 py-1.5 text-ink-400">{c.model ?? '—'}{c.fallback ? ' (fallback)' : ''}</td>
+                        <td className={`px-3 py-1.5 ${c.outcome === 'ok' ? 'text-emerald-300' : 'text-amber-300'}`}>{OUTCOME[c.outcome] ?? c.outcome}</td>
+                        <td className="px-3 py-1.5 tabular-nums text-ink-400">{ms(c.latency_ms)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </details>
+          )}
+        </>
+      )}
+    </section>
+  )
+}
+
+function TrafficRows({ p, open, onToggle }) {
+  const cells = (x) => (
+    <>
+      <td className="px-3 py-1.5 tabular-nums">{x.calls}</td>
+      <td className={`px-3 py-1.5 tabular-nums ${tone(x.success_rate)}`}>{pct(x.success_rate)}</td>
+      <td className="px-3 py-1.5 tabular-nums text-ink-400">{ms(x.p50_ms)} / {ms(x.p95_ms)}</td>
+      <td className="px-3 py-1.5 tabular-nums text-ink-400">{pct(x.fallback_rate)}</td>
+      <td className="px-3 py-1.5 tabular-nums text-ink-400">{x.refused_free_tier}</td>
+    </>
+  )
+  return (
+    <>
+      <tr className="border-t border-white/[0.05] text-ink-200">
+        <td className="px-3 py-1.5">
+          <button type="button" onClick={onToggle} aria-expanded={open} className="inline-flex items-center gap-1 font-medium text-white">
+            <ChevronDown className={`size-3.5 transition ${open ? 'rotate-180' : ''}`} /> {p.name}
+          </button>
+        </td>
+        {cells(p)}
+      </tr>
+      {open && p.features.map((f) => (
+        <tr key={f.task} className="border-t border-white/[0.03] text-ink-300">
+          <td className="py-1.5 pr-3 pl-8">{f.task}</td>
+          {cells(f)}
+        </tr>
+      ))}
+    </>
   )
 }
 

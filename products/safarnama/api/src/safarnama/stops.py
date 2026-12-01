@@ -9,6 +9,7 @@ search doesn't understand ("Tata Tea Museum (Munnar Tea Museum)", "Stroll throug
 from __future__ import annotations
 
 import re
+import unicodedata
 
 _STAY_WORDS = r"(?:hotel|homestay|home ?stay|resort|guest ?house|stay|room|accommodation|villa|lodge|airbnb)"
 # meals and breaks at wherever the traveller is staying ("Breakfast at Hotel"), not at a named one
@@ -71,6 +72,47 @@ def _named(words: list[str]) -> bool:
 def is_rest(name: str) -> bool:
     """Rest, free time or packing: not 'busy' time when judging whether a day is too long."""
     return placeless(name) and bool(_REST.search(name or ""))
+
+
+def core_name(name: str) -> str:
+    """A place's own name without the extras around it: "Lunch at Chotiwala (try the thali)" → "Chotiwala"."""
+    core = re.sub(r"\s*\([^)]*\)", "", _plain(name)).strip()
+    return (_MEAL_AT.sub("", core).strip() or core).strip(" ,.-")
+
+
+# Words that say what kind of place it is, not which one ("Ganga View Café" and "Ganga View" are the same place).
+_KIND_WORDS = {"the", "a", "and", "of", "at", "by", "cafe", "restaurant", "dhaba", "bar", "kitchen", "house", "eatery",
+               "shop", "stall", "corner", "point", "bakery", "sweets", "sweet", "food", "foods", "hotel", "canteen",
+               "bistro", "diner", "pub", "grill", "centre", "center", "co", "company"}  # fmt: skip
+
+
+def _words(text: str) -> list[str]:
+    folded = unicodedata.normalize("NFKD", text or "").encode("ascii", "ignore").decode().lower()
+    return re.findall(r"[a-z0-9]+", folded)
+
+
+def same_place(wanted: str, found: str | None) -> bool:
+    """Whether the map's answer is the place that was asked for (by name), not just something near it: most of the
+    distinctive words of the wanted name appear in the found one. Accents and "Café"/"Restaurant" don't count."""
+    want, got = _words(wanted), set(_words(found or ""))
+    key = [w for w in want if w not in _KIND_WORDS]
+    if not key or not got:
+        return False  # "Restaurant" or "The Cafe" names no place: never matched to whichever one the map has
+    return sum(1 for w in key if w in got) / len(key) >= 0.6
+
+
+# What a traveller does there, not where: "Lakshman Jhula Walk" and a hostel in town share no place word.
+_DOING_WORDS = {"visit", "walk", "tour", "trek", "hike", "session", "explore", "exploration", "local", "day", "trip",
+                "ride", "class", "experience", "evening", "morning", "sunset", "sunrise", "view", "try", "see", "with",
+                "in", "on", "to", "for", "from", "near"}  # fmt: skip
+
+
+def related(found: str | None, *names: str | None, town: str = "") -> bool:
+    """Whether a map result has anything to do with a thing to do: it shares at least one distinctive word with the
+    place or the activity's name (the town's own name doesn't count). Rejects "a railway line near the rapids"."""
+    got = set(_words(found or ""))
+    skip = _KIND_WORDS | _DOING_WORDS | set(_words(town))
+    return any(w in got for n in names for w in _words(n or "") if w not in skip and len(w) >= 3)
 
 
 def place_queries(name: str, place_query: str | None, city: str) -> list[str]:

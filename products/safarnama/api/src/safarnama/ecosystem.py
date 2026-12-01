@@ -275,6 +275,8 @@ class TripEcosystem:
                 b["categories"] = changes["budget_categories"]
                 b["split"] = "own"
             patch["budget"] = b
+        if "stay_level" in changes:
+            patch["stay_level"] = None if changes["stay_level"] in (None, "auto") else changes["stay_level"]
         if any(k in changes for k in ("interests", "pace")):
             req = dict(trip.get("request") or {})
             req.update({k: changes[k] for k in ("interests", "pace") if k in changes})

@@ -101,3 +101,21 @@ def test_history_and_regressions_are_tracked_run_over_run(client):
     docs = [{"suite": "x", "value": v, "status": "ok", "ran_at": str(i)} for i, v in enumerate([0.7, 0.9, 0.95])]
     assert evals._trends(docs)["x"]["regression"] is True  # newest first: 0.7 after 0.9 is a 20-point drop
     assert all(s["standards"] for s in client.get("/api/evals/suites").json())
+
+
+def test_a_run_stored_under_the_old_scoring_is_shown_as_not_measured(client):
+    """Before refused calls were set aside, a run where the free tier refused every call scored the offline fallback
+    as the model: "0/12". Such a stored run reads back as not measured, and stays out of the trend."""
+    from app import evals
+
+    store = evals._store(client)
+    old = {"suite": "tara.persona", "kind": "model", "value": 0.0, "passed": 0, "total": 12, "status": "ok",
+           "extra": {"fallback_rate": 1.0, "p95_ms": 1}, "failures": [{"input": "x", "expected": "chef", "got": "assistant"}],
+           "ran_at": "2026-11-27T07:14:55+00:00"}  # fmt: skip
+    store.put("results", old, id="tara.persona:old")
+    latest = {r["suite"]: r for r in client.get("/api/evals/latest").json()["results"]}
+    persona = latest["tara.persona"]
+    assert persona["value"] is None and persona["status"] == "unmeasured" and persona["failures"] == []
+    assert persona["trend"] is None
+    hist = client.get("/api/evals/history", params={"suite": "tara.persona"}).json()["runs"]
+    assert hist[0]["value"] is None and hist[0]["status"] == "unmeasured"

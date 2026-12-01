@@ -29,6 +29,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from starlette.responses import JSONResponse
 
 from appcore.docstore import DocStore
+from appcore.llm.router import report_call
 from appcore.security import limiter
 
 logger = logging.getLogger(__name__)
@@ -211,34 +212,45 @@ class SwitchableLLM:
         _, price_in, price_out = CLAUDE_MODELS[ai.claude_model]
         return self._claude[key], (price_in, price_out)
 
-    def _meter(self, client: Any, prices: tuple[float, float]) -> None:
+    def _meter(self, client: Any, prices: tuple[float, float], started: float, outcome: str = "ok") -> None:
         usage = getattr(client, "last_usage", None)
-        if usage is None:
-            return
         i, o = int(getattr(usage, "input_tokens", 0) or 0), int(getattr(usage, "output_tokens", 0) or 0)
-        self.control.record(usd=(i * prices[0] + o * prices[1]) / 1_000_000, input_tokens=i, output_tokens=o)
+        if usage is not None:
+            self.control.record(usd=(i * prices[0] + o * prices[1]) / 1_000_000, input_tokens=i, output_tokens=o)
+        product, _, feature = self.task.partition(".")
+        report_call({"at": dt.datetime.now(dt.UTC).isoformat(timespec="seconds"), "product": product,
+                     "feature": feature or "default", "model": self.control.now().ai.claude_model, "outcome": outcome,
+                     "error": None if outcome == "ok" else "paid_provider", "fallback": False, "attempts": 1,
+                     "latency_ms": round((time.perf_counter() - started) * 1000), "input_tokens": i,
+                     "output_tokens": o, "estimated": usage is None, "complexity": None})  # fmt: skip
 
     async def complete(self, system: str | None, messages: Sequence[Any], *, short: bool = False) -> str:
         paid = await asyncio.to_thread(self._paid)
         if paid:
             client, prices = paid
+            started = time.perf_counter()
             try:
                 text = await client.complete(system, messages, short=short)
-                await asyncio.to_thread(self._meter, client, prices)
+                await asyncio.to_thread(self._meter, client, prices, started)
                 return text
             except Exception as exc:  # noqa: BLE001 - the paid provider failing must not take the site down
                 logger.warning("Paid model call failed (%s); falling back to the free tier", type(exc).__name__)
                 await asyncio.to_thread(self.control.record, error=True)
+                report_call({"at": dt.datetime.now(dt.UTC).isoformat(timespec="seconds"),
+                             "product": self.task.partition(".")[0], "feature": self.task.partition(".")[2],
+                             "model": None, "outcome": "error", "error": "paid_provider", "fallback": True,
+                             "attempts": 1, "latency_ms": round((time.perf_counter() - started) * 1000)})  # fmt: skip
         return await self._free().complete(system, messages, short=short)
 
     async def stream(self, system: str | None, messages: Sequence[Any]) -> AsyncIterator[str]:
         paid = await asyncio.to_thread(self._paid)
         if paid:
             client, prices = paid
+            started = time.perf_counter()
             try:
                 async for chunk in client.stream(system, messages):
                     yield chunk
-                await asyncio.to_thread(self._meter, client, prices)
+                await asyncio.to_thread(self._meter, client, prices, started)
                 return
             except Exception as exc:  # noqa: BLE001
                 logger.warning("Paid model stream failed (%s); falling back to the free tier", type(exc).__name__)

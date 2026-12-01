@@ -209,6 +209,9 @@ class SettingsIn(In):
     budget_categories: dict[Literal[trip_logic.EXPENSE_CATEGORIES], float] | None = None  # type: ignore[valid-type]
     interests: list[str] | None = Field(None, max_length=10)
     pace: Literal["relaxed", "balanced", "packed"] | None = None
+    # The kind of stay the trip is planned around (the guide's cost estimate and trip pack follow it, for everyone the
+    # trip is shared with). "auto": the level the budget points to.
+    stay_level: Literal["auto", "budget", "mid", "premium"] | None = None
 
 
 class ReplanIn(In):

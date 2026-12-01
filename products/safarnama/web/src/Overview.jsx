@@ -8,19 +8,19 @@ import { Button, Card, ErrorNote, Spinner } from '@appcore/web/ui'
 import { dateRange, money, nextUp } from './logic'
 
 /**
- * The trip at a glance, at the top of the plan: what's next, weather warnings and (until something is booked) a
- * nudge to book. Budget, bookings and saved places have their own tabs, so they aren't repeated here.
+ * The trip at a glance, above the guide: what's next today, weather warnings and (with `nudge`, until something is
+ * booked) a nudge to book. The guide's own stay and booking sections make that nudge redundant there.
  */
-export function TripGlance({ trip, api, owner, goTab }) {
+export function TripGlance({ trip, api, owner, goTab, nudge = true }) {
   const [bookings, setBookings] = useState(null)
   useEffect(() => {
-    if (owner) api.bookings().then(setBookings).catch(() => setBookings([]))
-  }, [api, owner, trip.version])
+    if (owner && nudge) api.bookings().then(setBookings).catch(() => setBookings([]))
+  }, [api, owner, nudge, trip.version])
 
   const up = nextUp(trip)
   const alerts = trip.days.flatMap((d) => (d.alerts ?? []).map((a) => ({ ...a, day: d.day })))
   const booked = (bookings ?? []).some((b) => b.status !== 'cancelled')
-  const showBook = owner && bookings !== null && !booked && trip.phase !== 'past'
+  const showBook = nudge && owner && bookings !== null && !booked && trip.phase !== 'past'
   if (!up && alerts.length === 0 && !showBook) return null
   return (
     <div className="space-y-2">

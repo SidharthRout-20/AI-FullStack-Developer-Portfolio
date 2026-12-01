@@ -8,6 +8,7 @@ proofs of concept as an LLM Engineer).**
 [Quality (evals)](https://ai-full-stack-developer-portfolio-p-ruby.vercel.app/quality) ·
 [API health](https://ai-full-stack-developer-portfolio-b.vercel.app/api/health) ·
 [How it works](docs/HOW_IT_WORKS.md) ·
+[Security and data](docs/SECURITY_AND_DATA.md) ·
 [Roadmap](ROADMAP.md)
 
 ![CI](https://github.com/SidharthRout-20/AI-FullStack-Developer-Portfolio/actions/workflows/ci.yml/badge.svg)
@@ -59,6 +60,8 @@ product. It's optional, because each product already keeps every visitor's data 
 your Tara items, CodeLens repos, Jasoos investigations and Safarnaama trips follow you to every device.
 
 How all of this works, including the logic behind the animations, is in **[docs/HOW_IT_WORKS.md](docs/HOW_IT_WORKS.md)**.
+What is stored where, how each person's data is kept apart, and the network controls are in
+**[docs/SECURITY_AND_DATA.md](docs/SECURITY_AND_DATA.md)**.
 
 ---
 
@@ -305,6 +308,7 @@ A monorepo: the portfolio, the shared core it is built on, and products that are
 │                         # apps, Quality / Insights / Control pages; embeds Safarnaama
 ├── android/              # Tara as an Android app (Trusted Web Activity), built in CI
 ├── docs/HOW_IT_WORKS.md  # the architecture and frontend-methods explainer
+├── docs/SECURITY_AND_DATA.md  # data map, per-person isolation, network security
 ├── packages/
 │   ├── py-core/          # appcore: storage (SQLite / Postgres), doc store, LLM router + clients, security, settings
 │   └── web-core/         # @appcore/web: UI primitives, router, HTTP / SSE, light-dark mode, design system
