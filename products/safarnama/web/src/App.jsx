@@ -9,7 +9,7 @@ import '@fontsource-variable/fraunces'
 import { API_BASE } from './config'
 import { navigate, usePath } from '@appcore/web/router'
 import { errorText } from '@appcore/web/http'
-import { Button, Card, Empty, ErrorNote, Field, inputClass, Pill, ProductShell, Spinner, Steps } from '@appcore/web/ui'
+import { Button, Card, Empty, ErrorNote, Field, inputClass, Pill, ProductShell, Spinner } from '@appcore/web/ui'
 import { rememberShareKey, shareKeyFor, tripApi, trips as tripsApi } from './api'
 import { Bookings } from './Bookings'
 import { Budget } from './Budget'
@@ -36,6 +36,7 @@ import { useMoney, Wallet } from './Wallet'
 import { shortMoney } from './money'
 import { BudgetPlan } from './BudgetPlan'
 import { Guidebook } from './Guidebook'
+import { JourneyLoader } from './Journey'
 import { TripPack } from './TripPack'
 
 const TripMap = lazy(() => import('./TripMap').then((m) => ({ default: m.TripMap })))
@@ -191,7 +192,7 @@ function Planner() {
       <textarea id="trip-prompt" className={`${inputClass} min-h-28 text-[15px]`} value={prompt} onChange={(e) => setPrompt(e.target.value)} placeholder="Describe your trip: where (one or more places), when, how long, who's going, what you love…" />
       <div className="mt-3 flex flex-wrap items-center gap-2">{EXAMPLES.map((e) => <button key={e} type="button" className="chip" onClick={() => setPrompt(e)}>{e}</button>)}</div>
       <Button accent={ACCENT} className="mt-4 w-full" onClick={() => void run(prompt)} busy={busy} disabled={prompt.trim().length < 10}><Wand2 className="size-4" /> Plan my trip</Button>
-      {steps.length > 0 && <div className="mt-4"><Steps steps={steps} active={busy} /></div>}
+      {steps.length > 0 && <div className="mt-5"><JourneyLoader steps={steps} busy={busy} title="Your trip" to={(steps.find((s) => s.name === 'geocode' && s.done)?.detail ?? '').split(/[,(;]/)[0].trim() || 'Your trip'} /></div>}
       <div className="mt-3"><ErrorNote message={error} /></div>
     </Card>
   )

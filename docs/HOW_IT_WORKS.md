@@ -274,6 +274,15 @@ Only when the site is in the personal skin (`useSkin() === 'personal'`); the Stu
   - **The budget step.** The last Quick Plan step leads with the budget: one number for the whole trip, or a spending
     level (easy, comfortable, treat yourselves: a person a day × people × days) that fills it in, and optionally where
     the trip starts (for the fares to get there). The planner then plans to that level (see 3.8).
+  - **While it plans** (`Journey.jsx`, 30–60 s): a plane flies an animated route from the starting point to the
+    destination, moving with the planner's real progress (and creeping between steps so a slow step never looks
+    stuck); every finished step lands as a passport stamp carrying its real result ("Pakistan is a whole country:
+    planning around Lahore", "Islamabad, Pakistan", "18 activities across 3 days", "14/19 places pinned"); once the
+    place is on the map, the route ends at the real city. **Pack while you wait**: suggestions for the kind of place
+    (beach, hills, temples, abroad…) fly into a suitcase when tapped (a shared layout animation) and go onto the trip's
+    packing list when it opens (the server's forecast-based list first, then each pick it doesn't already have). After
+    75 s it says why it's slow. While the guide then works out the costs, a receipt prints line by line, its figures
+    blurred (never a number to read before the real ones). Reduced motion stops all of it.
   - **The trip is a guidebook, not tabs** (`Guidebook.jsx`, in both skins; the Studio's old Plan / Explore /
     Bookings / Budget tabs are gone): one page a traveller scrolls like a local guide talking them through the trip,
     with sticky chapter pills (Stay · Days · Eat · Do · Getting around · Money · Take it). Above it, during a trip,
@@ -281,9 +290,15 @@ Only when the site is in the personal skin (`useSkin() === 'personal'`); the Stu
     - **What it'll likely cost:** the total at the chosen stay level (stay, food, getting around, things to do,
       getting there) against the budget, with "fits", "tight" or "over by"; it moves as the level changes.
     - **Pick your kind of stay:** Budget / Comfort / Treat, each with what a room usually costs a night there and the
-      whole trip at that level; the areas to stay in and why; the booking sites with the dates; **live prices** for
-      the trip's own dates and guests (3.12), each hotel placed in a stay level, with "Book"; real places to stay near
-      the plan (OpenStreetMap) of the chosen kind, to shortlist.
+      whole trip at that level; the areas to stay in and why; the booking sites with the dates; then **one list of
+      places to stay** (`StayFinder`, `guideKit.mergeStays`). It starts with the places on the map near where the
+      days happen (OpenStreetMap: free, and it knows small homestays booking sites miss) of the chosen kind. "Show
+      live prices for your dates" asks LiteAPI once (3.12): each price lands on the place it belongs to (within
+      ~300 m and sharing a distinctive name word, so "Hotel Kalyan" and "Kalyan Hotel & Resort" merge while two
+      "Guest House"s don't), hotels only the price search knows are added, and every bookable place shows, the chosen
+      level's first, then other levels (labelled), then places without a price ("Prices and reviews" opens Google
+      with the dates). Any place can be shortlisted for the trip pack. (It used to be two lists, "Live prices" and
+      "Places to stay near your plan": the split was the data sources', not the traveller's.)
     - **Your days:** swipeable day cards with the weather, every stop with what it usually costs, a tap for the note,
       directions and "mark done"; the map shows the day in view. Editing the plan sits behind one fold.
     - **The food haul:** dishes and the real places they're known at, popular or a local pick, with the cost a person.
@@ -291,7 +306,8 @@ Only when the site is in the personal skin (`useSkin() === 'personal'`); the Stu
       picks something not yet planned. Any food place or thing with a map pin goes into a day in one tap ("Add to
       day", the lightest day suggested), keeping its usual cost.
     - **Getting there and around:** fares for the ways to get around, local tips, and the ways to get there from the
-      starting city (asked in the planner, or added here).
+      starting city (asked in the planner, or added here). A trip across a border shows a note (visa and travel
+      advice); a restricted crossing shows a warning instead of invented overland routes (3.11).
     - **Money** (wallet, budget plan, expenses) and **Take it with you** (the trip pack, bookings and documents).
     - **Folds** (*Change the plan*, *Browse everything nearby*, *Bookings and documents*) build their content the
       first time they open and keep it. *Browse everything nearby* has the trip map beside the list (a map can't
@@ -425,6 +441,15 @@ hand-off with its link already filled in, e.g. `/safarnaama?to=Bengaluru`).
     a note, and stay out of trends (`_honest`): they scored the offline rules as if they were the model.
   - **Pacing:** calls run one at a time and honour the provider's retry hints.
   - **Resuming:** a partial run can be continued for just the refused cases.
+- **Honest by construction.**
+  - **No leaked cases.** No labelled model-eval case may appear in Tara's own router prompt: a test fails on any
+    three distinctive words in a row shared with `keeper/agent.py` (seven cases were rewritten when it found them).
+  - **Lenient grading is said, and strict is shown.** Emotion counts close feelings, persona counts near experts
+    (each card names the groups); every run also stores strict accuracy (the exact label), shown on the card.
+  - **The headline pools what was measured.** The page's model score is right answers over cases the model
+    answered, with how many of all cases that is ("9/10 answered right · 10 of 52 cases measured").
+  - **Regression checks are called that.** The deterministic suites are written with the code; 100% is the expected
+    state, not a benchmark. The security controls run inside the app, not through the hosting network.
 - **Statistics enterprises use.**
   - **Accuracy:** with a 95% **Wilson interval**, so a small set says how sure it can be.
   - **Labelling tasks:** **macro-F1** with per-label precision and recall.
@@ -505,6 +530,21 @@ you are.
 
 `products/safarnama/api/src/safarnama/service.py` → `Tools.geocode_city(name, country, region)`.
 
+- **A whole country is not a destination.** "3 days in Pakistan" is read (by the request reader's rules) as the
+  country's best-known city for that many days (Lahore or Islamabad; Japan → Tokyo; Maldives → Malé), and the first
+  progress step says so: "Pakistan is a whole country: planning around Lahore". The note is deterministic too: when
+  the traveller's words name the country and not the city the model chose, it is shown even if the model didn't say
+  (`_mentions`). Small places visited as a whole (Goa, Bali, Singapore) stay as they are. If a country still reaches
+  the geocoder, its answer carries `scope: "country"` (GeoNames `PCL*`, Nominatim `addresstype=country`) and planning
+  stops with "Pick a city or town in it" instead of planning around the country's centre point (Pakistan's is open
+  country: before this, 2 of 22 stops were found and the routes were "0 min driving").
+- **Planned stops keep their own names** and are looked up by their bare name first (inside the box around the
+  destination), then the model's map query, then "name, town" forms; an answer counts only if it shares a distinctive
+  word with the stop (`stops.related`: words for the kind of place, like ashram, temple, ghat, market or fort, and
+  the town's name don't count, so "Chandrashila Ashram" is never pinned to "Kashyap Ashram bus stop"). A map answer
+  never renames a stop (only its position and label are kept).
+- **A busy map service** (Photon answering 429 or 503) is skipped for a minute, then tried again; meanwhile
+  OpenStreetMap Nominatim answers at its one request a second.
 - **Never another country.** Results are kept only when the country matches, compared through aliases
   (`same_country`): "Netherlands" is Open-Meteo's "The Netherlands", "UK" is "United Kingdom", "Turkey" is "Türkiye".
   Nominatim is asked for English names (`accept-language=en`), or it answers "Nederland". Before this, planning
@@ -602,6 +642,14 @@ estimated, every finding names its files.
     search and the rounded position).
   - **Busy map service:** a guide with most places unpinned is checked again on the next visits (at most twice),
     and the page re-reads it once after 15 s.
+- **Where the traveller starts.** The starting point is looked up (`_country_of`: "Kalimela, Malkangiri" → India) so
+  the guide knows its country. The prompt asks, from a small or remote place, for the nearest station or airport the
+  model is sure of ("bus to Jeypore, then train") and never to claim an airport, station or service exists unless it
+  is certain; across borders, flights and only crossings it is sure are open. Then `border()` adds a note when the
+  countries differ ("check visa and entry rules and your government's travel advice"), and for crossings with
+  long-standing restrictions (`RESTRICTED`: India–Pakistan) a warning, with every overland way across dropped (a
+  flight that ends in a taxi stays): a test guide had invented a "Howrah–Lahore rail via New Delhi" and a bus across
+  Wagah. A trip starting inside its destination gets no "getting there".
 - **The model task** `tripweaver.guide` is declared (complex planning, JSON mode, 5,000 output tokens); a test fails
   if any `task="tripweaver.…"` in the code is undeclared, since an undeclared task gets the router's generic default.
 - **What the trip will cost** (`estimate`): stay = rooms for two × nights × that level's room price per destination
@@ -630,7 +678,8 @@ Phase 1: live prices in Safarnaama, booking on Nuitee's whitelabel site.
   within Nuitee's 5000:1 search-to-book ratio.
 - **What is shown:** each hotel's cheapest offer for the whole stay (`offerRetailRate`, all rooms), a night's share,
   board, free cancellation or not, stars and guest rating, photo (https only), placed in the guide's stay level by its
-  price a night. A sandbox key returns real hotels with test prices; the page says "Test prices (sandbox)".
+  price a night, on the same list as the places on the map (2.6). A sandbox key returns real hotels with test prices;
+  the page says "Test prices (sandbox)".
 - **Booking:** "Book" opens the hotel on the whitelabel site (`LITEAPI_WHITELABEL_URL`) at
   `/hotels/{hotelId}?checkin=…&checkout=…&occupancies=<base64 JSON>`; Nuitee takes the payment and makes the booking.
   Safarnaama never takes a payment or claims a booking. Without a booking site, each hotel links to its Google Hotels

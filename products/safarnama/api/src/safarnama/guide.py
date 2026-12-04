@@ -204,7 +204,12 @@ Rules:
 - Around: 2-4 ways to get around with fares. Daily: food_per_person is everything one person eats and drinks in a whole
   day (three meals at sit-down places, snacks, tea or coffee) at a mid level; local_transport is the whole group's local
   rides for a day.
-- Getting there: only when STARTING FROM is given; 1-3 sensible ways with fares a person and hours. Else [].
+- Getting there: only when STARTING FROM is given; 1-3 sensible ways with fares a person and hours. Else []; also []
+  when the starting point is the destination itself or inside it. From a small or remote place, route via the nearest
+  railway station or airport you are SURE serves it, and name it ("bus to Jeypore, then train"); never claim that an
+  airport, station, train, bus or flight exists unless you are certain it operates today. Between countries: flights
+  (usually with a change) and only the land or rail crossings you are certain are open to travellers today; never
+  invent a cross-border train or bus.
 - Stop costs: for EVERY planned stop id listed, its usual entry or activity fee ("free" when there is none; meals at a
   restaurant cost the meal, per person).
 - Tips: 2-4 practical local tips (cash, permits, timing, etiquette)."""
@@ -342,7 +347,9 @@ def _dest_name(trip: dict[str, Any], day: dict[str, Any]) -> str:
     return str((trip.get("city") or {}).get("name", ""))
 
 
-def guide_prompt(trip: dict[str, Any], origin: str | None, currency: str, today: dt.date) -> str:
+def guide_prompt(
+    trip: dict[str, Any], origin: str | None, currency: str, today: dt.date, origin_country: str | None = None
+) -> str:
     dests = trip.get("destinations") or [trip.get("city") or {}]
     month = next((d.get("date") for d in trip.get("days") or [] if d.get("date")), None)
     when = dt.date.fromisoformat(month).strftime("%B %Y") if month else today.strftime("%B %Y")
@@ -350,7 +357,7 @@ def guide_prompt(trip: dict[str, Any], origin: str | None, currency: str, today:
     lines = [
         f"DESTINATIONS: {'; '.join(f'{d.get("name")}, {d.get("country") or ""}' for d in dests)}",
         f"MONTH: {when}   CURRENCY: {currency}   TRAVELLERS: {people} ({(trip.get('party') or {}).get('type') or 'n/a'})",
-        f"STARTING FROM: {origin or '(not given)'}",
+        f"STARTING FROM: {origin or '(not given)'}" + (f" ({origin_country})" if origin and origin_country else ""),
         f"INTERESTS: {', '.join((trip.get('request') or {}).get('interests') or []) or 'general'}",
         "PLANNED STOPS (id: name):",
     ]
@@ -369,6 +376,42 @@ def _queries(place: str, name: str | None, town: str) -> list[str]:
     if name and name != place:
         out += [q for q in [stops.core_name(name), *stops.place_queries(name, None, town)[:1]] if q]
     return list(dict.fromkeys(q for q in out if len(q) >= 4))[:4]
+
+
+# Crossings where the usual ways overland don't run: the guide's trains, buses and drives across them are dropped and
+# a warning is shown instead. Kept to pairs with long-standing, well-documented restrictions; worded as "check".
+RESTRICTED = {
+    frozenset({"india", "pakistan"}): (
+        "Travel between India and Pakistan has been heavily restricted for years: no direct flights or trains, the "
+        "Attari–Wagah crossing largely closed to travellers, and visas rarely issued. Check the current rules with "
+        "both governments before you plan or book anything."
+    ),
+}
+# An overland way across: its mode is one, or it crosses at the land border. A flight that ends with a taxi stays.
+_OVERLAND = re.compile(r"\b(train|rail|bus|coach|car|drive|road|taxi|cab|jeep)\b", re.I)
+_CROSSING = re.compile(r"\b(border|wagah|attari|cross(?:ing)? (?:at|into|over))\b", re.I)
+
+
+def _overland(w: dict[str, Any]) -> bool:
+    return bool(_OVERLAND.search(str(w.get("mode") or ""))) or bool(_CROSSING.search(str(w.get("what") or "")))
+
+
+def border(data: dict[str, Any], origin_country: str | None, dest_country: str | None) -> None:
+    """A trip across a border gets a note (visa, travel advice); a restricted crossing also loses its invented
+    overland routes. In place, on a freshly written guide."""
+    from safarnama.service import _country, same_country  # here: service imports this module
+
+    if not origin_country or not dest_country or same_country(origin_country, dest_country):
+        data["border"] = None
+        return
+    key = frozenset({_country(origin_country), _country(dest_country)})
+    if note := RESTRICTED.get(key):
+        data["getting_there"] = [w for w in data.get("getting_there") or [] if not _overland(w)]
+        data["border"] = {"level": "warn", "note": note, "from": origin_country, "to": dest_country}
+        return
+    data["border"] = {"level": "info", "from": origin_country, "to": dest_country,
+                      "note": f"Crossing from {origin_country} to {dest_country}: check visa and entry rules and your "
+                              "government's travel advice before you book."}  # fmt: skip
 
 
 # What the guide never suggests, whatever the model wrote (the prompt asks too, but a prompt is not a guarantee):
@@ -407,11 +450,14 @@ class GuideMixin:
         if have and not refresh and (origin is None or origin == have.get("origin")):
             return have
         currency = ((trip.get("budget") or {}).get("currency") or "INR").upper()
+        origin_country = await self._country_of(origin) if origin else None
         raw = await ask_json(
-            self.get_llm, GUIDE_SYSTEM, guide_prompt(trip, origin, currency, dt.date.today()), Guide,  # type: ignore[attr-defined]
+            self.get_llm, GUIDE_SYSTEM, guide_prompt(trip, origin, currency, dt.date.today(), origin_country), Guide,  # type: ignore[attr-defined]
             limit_s=90, task="tripweaver.guide",
         )  # fmt: skip
         data = raw.model_dump(mode="json")
+        dest = (trip.get("destinations") or [trip.get("city") or {}])[0]
+        border(data, origin_country, dest.get("country"))
         if dropped := humane(data):
             logger.info("guide: dropped %d animal attraction(s) the model suggested", dropped)
         planned = {a["id"] for d in trip.get("days") or [] for a in d.get("activities") or []}
@@ -421,6 +467,16 @@ class GuideMixin:
                      "estimates": True})  # fmt: skip
         self._save_trip(trip, {"guide": data}, bump=False)  # type: ignore[attr-defined]
         return data
+
+    async def _country_of(self, origin: str) -> str | None:
+        """The country of where the traveller starts ("Kalimela, Malkangiri" → India), or None if the map doesn't
+        know it. Used for the cross-border note; a failed lookup never stops the guide."""
+        name, _, rest = origin.partition(",")
+        try:
+            hit = await self.tools.geocode_city(name.strip(), None, region=rest.strip() or None)  # type: ignore[attr-defined]
+        except Exception:  # noqa: BLE001
+            return None
+        return (hit or {}).get("country")
 
     async def _check_places(self, trip: dict[str, Any], data: dict[str, Any], only_missing: bool = False) -> None:
         """Pin every named place on the map near its destination. An eatery the map can't find isn't named (its name

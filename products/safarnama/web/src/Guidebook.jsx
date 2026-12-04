@@ -15,17 +15,18 @@
  * Costs are the guide's typical prices for the season (estimates, marked "≈"), never live prices or availability.
  * The guide is made once per trip by the server (safarnama/guide.py) and kept with it.
  */
-import { BedDouble, Check, ChevronLeft, ChevronRight, Compass, Dices, ExternalLink, Lightbulb, LoaderCircle, MapPin, Plus, RefreshCw } from 'lucide-react'
+import { BedDouble, Check, ChevronLeft, ChevronRight, Compass, Dices, ExternalLink, Globe, Lightbulb, LoaderCircle, MapPin, Plus, RefreshCw, TriangleAlert } from 'lucide-react'
 import { motion, useReducedMotion } from 'motion/react'
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { errorText } from '@appcore/web/http'
 import { ErrorNote, inputClass, Spinner } from '@appcore/web/ui'
 import { useDone } from './DayParts'
-import { costsById, dayCost, fitsLevel, foodIcon, inPlan, LEVELS, lightestDay, rangeText, STOP_ICON, THING_TYPES, TRAVEL_ICON, weatherIcon } from './guideKit'
+import { CostDraft } from './Journey'
+import { costsById, dayCost, foodIcon, inPlan, LEVELS, lightestDay, rangeText, STOP_ICON, THING_TYPES, TRAVEL_ICON, weatherIcon } from './guideKit'
 import { dateRange } from './logic'
 import { shortMoney } from './money'
 import { cardColour } from './skin'
-import { LiveStays, Shortlist, StayLinks } from './Stays'
+import { StayFinder, StayLinks } from './Stays'
 import { stays as stayWindows } from './booking'
 
 const TripMap = lazy(() => import('./TripMap').then((m) => ({ default: m.TripMap })))
@@ -194,11 +195,12 @@ function CostMeter({ est, tier, cur, trip, making, error, onRetry }) {
     return (
       <div className="space-y-2"><ErrorNote message={error} /><button type="button" className="chip" onClick={onRetry}><RefreshCw className="size-3.5" /> Try again</button></div>
     )
+  if (!est && making) return <CostDraft month={trip.days[0]?.date ? new Date(trip.days[0].date).toLocaleDateString(undefined, { month: 'long' }) : null} />
   if (!est)
     return (
       <section className="pc-card flex items-center gap-3 p-5" style={cardColour(2)}>
-        <LoaderCircle className={`size-5 ${making ? 'animate-spin' : ''}`} />
-        <p className="text-[15px] font-semibold">{making ? 'Working out what this trip will cost: stays, food, getting around and things to do…' : 'Costs appear once the guide is ready.'}</p>
+        <LoaderCircle className="size-5" />
+        <p className="text-[15px] font-semibold">Costs appear once the guide is ready.</p>
       </section>
     )
   const [lo, hi] = est.total
@@ -269,11 +271,7 @@ function StayPicker({ trip, api, guide, levels, tier, onPick, cur, people, setNo
         <p className="flex items-center gap-2 text-[14px] font-semibold text-white"><BedDouble className="size-4" /> Book with your dates{w.nights ? ` (${w.nights} night${w.nights === 1 ? '' : 's'}, ${dateRange(w.checkin, w.checkout)})` : ''}</p>
         <div className="mt-1"><StayLinks place={{ ...w, name: d.name, country: d.country }} adults={people} /></div>
       </div>
-      {live?.enabled && w.nights > 0 && (
-        <LiveStays key={`${d.name}`} api={api} destIndex={Math.min(at, dests.length - 1)} tier={tier} tiers={tiers} live={live}
-          dates={`${w.nights} night${w.nights === 1 ? '' : 's'}, ${dateRange(w.checkin, w.checkout)}`} />
-      )}
-      <Shortlist key={`${d.name}-${tier}`} trip={trip} api={api} dest={d} window={w} setNote={setNote} filter={(p) => fitsLevel(p, tier)} limit={6} />
+      <StayFinder key={d.name} trip={trip} api={api} dest={d} destIndex={Math.min(at, dests.length - 1)} window={w} tier={tier} tiers={tiers} live={live} setNote={setNote} />
     </div>
   )
 }
@@ -463,6 +461,11 @@ function Around({ guide, cur, canMake, onOrigin, making }) {
     <div className="grid gap-4 lg:grid-cols-2">
       <div className="rounded-2xl border border-white/[0.07] p-4">
         <p className="pc-head text-[18px] text-white">Getting there</p>
+        {guide.border && (
+          <p role="note" className={`mt-2 flex gap-2 rounded-xl px-3 py-2 text-[12.5px] ${guide.border.level === 'warn' ? 'border border-amber-400/40 bg-amber-400/[0.08] text-amber-100' : 'border border-white/[0.08] text-ink-300'}`}>
+            {guide.border.level === 'warn' ? <TriangleAlert className="mt-0.5 size-4 shrink-0 text-amber-400" /> : <Globe className="mt-0.5 size-4 shrink-0" />} {guide.border.note}
+          </p>
+        )}
         {guide.getting_there?.length ? (
           <ul className="mt-2 space-y-2">
             {guide.getting_there.map((w) => (

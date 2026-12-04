@@ -143,19 +143,20 @@ async def _tara_actions(_: Request) -> Result:
 
 
 ROUTING = [
-    ("change your voice to a female one", ("assist", "settings")), ("make the CodeLens start button bigger", ("assist", "edit")),
+    ("switch to a male voice please", ("assist", "settings")), ("the Jasoos page title font is too small, fix it", ("assist", "edit")),
     ("give me an itinerary for nearby places in Bangalore", ("assist", "product")), ("our CI build keeps failing", ("assist", "product")),
-    ("passport is in the top drawer", ("add", "stash")), ("I parked on level 2, B14", ("add", "parking")),
+    # Never phrasings that appear in Tara's own prompt (agent.py): that would test memory, not understanding.
+    ("the spare house keys are in the blue jar on the fridge", ("add", "stash")), ("car's on P3, bay 27", ("add", "parking")),
     ("where did I keep my passport?", ("find", None)), ("remind me to call mom at 8 pm", ("add", "care")),
-    ("netflix renews on the 5th, 649 rupees", ("add", "bill")), ("I lent my drill to Ravi", ("add", "loan")),
+    ("netflix renews on the 5th, 649 rupees", ("add", "bill")), ("Priya borrowed my camping tent", ("add", "loan")),
     ("add milk and eggs to my shopping list", ("add", "pantry")), ("what's due today?", ("brief", None)),
     ("how's the weather in Mumbai?", ("assist", "weather")), ("top news in India", ("assist", "news")),
     ("who is Sundar Pichai?", ("assist", "wiki")), ("convert 100 dollars to rupees", ("assist", "currency")),
     ("what time is it in Tokyo?", ("assist", "time")), ("open YouTube", ("assist", "open")),
     ("play Arijit Singh on Spotify", ("assist", "play")), ("directions to the airport", ("assist", "directions")),
     ("message Ravi on WhatsApp that I'm running late", ("assist", "message")), ("set a timer for 10 minutes", ("assist", "timer")),
-    ("add a dentist appointment on Friday at 4 pm to my calendar", ("assist", "calendar")), ("email my manager that I'm on leave", ("assist", "email")),
-    ("how long should I boil an egg?", ("chat", None)), ("what's 18% of 2450?", ("chat", None)),
+    ("put Riya's birthday dinner on Saturday 8 pm in my calendar", ("assist", "calendar")), ("email my manager that I'm on leave", ("assist", "email")),
+    ("why do onions make me cry?", ("chat", None)), ("what's 18% of 2450?", ("chat", None)),
     ("thanks, that was helpful", ("chat", None)), ("tell me a joke", ("chat", None)),
 ]  # fmt: skip
 EMOTION = [
@@ -168,13 +169,13 @@ EMOTION = [
 ]  # fmt: skip
 # Who should answer: the expert a person would ask. Neighbouring experts count (an architect or an engineer for code).
 PERSONA = [
-    ("Should we use Postgres or MongoDB for a booking system?", "architect"),
+    ("Monolith or microservices for a five-person startup?", "architect"),
     ("Why does my React effect run twice?", "engineer"), ("Write user stories for a refund feature", "product"),
     ("I have chicken, rice and yoghurt. What can I cook tonight?", "chef"),
     ("I've been feeling anxious about everything lately", "therapist"), ("Mock interview me for a backend role", "interviewer"),
-    ("How do I say 'where is the station' in Spanish?", "language"), ("Plan 3 relaxed days in Goa", "travel"),
+    ("How do I say 'where is the station' in Spanish?", "language"), ("Plan a weekend in Pondicherry for two", "travel"),
     ("Is a SIP better than a fixed deposit for 5 years?", "finance"), ("My landlord won't return my deposit", "legal"),
-    ("Explain photosynthesis simply", "teacher"), ("Give me a 20 minute home workout", "fitness"),
+    ("Explain photosynthesis simply", "teacher"), ("What stretches help after a long run?", "fitness"),
 ]  # fmt: skip
 NEAR = [{"architect", "engineer"}, {"coach", "interviewer"}, {"teacher", "language"}, {"product", "designer"}]
 
@@ -230,7 +231,7 @@ def _fingerprint(items: list[tuple[str, Any]]) -> str:
 
 
 async def _model_suite(request: Request, items: list[tuple[str, Any]], grade: Callable[[Any, Any], str],
-                       prior: Answers | None = None) -> Result:  # fmt: skip
+                       prior: Answers | None = None, exact: Callable[[Any], str] | None = None) -> Result:  # fmt: skip
     """Route the cases not answered yet (all of them, or the ones an earlier pass of this run could not reach),
     then score every case the model has answered. grade(expected, routed) → what the model said, as text that
     equals str(expected) when it is right."""
@@ -239,7 +240,8 @@ async def _model_suite(request: Request, items: list[tuple[str, Any]], grade: Ca
     outs, times = await _route_all(request, [items[i][0] for i in todo])
     for i, out, ms in zip(todo, outs, times, strict=True):
         if out is not None and out.get("routed_by") == "llm":
-            answers[str(i)] = {"got": grade(items[i][1], out), "ms": round(ms or 0)}
+            answers[str(i)] = {"got": grade(items[i][1], out), "ms": round(ms or 0),
+                               "exact": exact(out) if exact else None}  # fmt: skip
     return {**_model_result(items, answers), "answers": answers, "fingerprint": _fingerprint(items)}
 
 
@@ -253,8 +255,13 @@ def _model_result(items: list[tuple[str, Any]], answers: Answers) -> Result:
     scored = _score([(items[i][0], str(items[i][1]), answers[str(i)]["got"]) for i in keep])
     times = [float(answers[str(i)]["ms"]) for i in keep]
     f1, per_label = macro_f1([(str(items[i][1]), answers[str(i)]["got"]) for i in keep])
+    # Strict: the label exactly as expected (no "close enough" groups). Only when every measured answer kept it.
+    exacts = [answers[str(i)].get("exact") for i in keep]
+    strict = (round(sum(1 for i, e in zip(keep, exacts, strict=True) if e == str(items[i][1])) / len(keep), 3)
+              if exacts and all(e is not None for e in exacts) else None)  # fmt: skip
     return {**scored, "total": total, "measured": len(keep), "status": "ok" if len(keep) == total else "partial",
             "extra": {**scored["extra"], **_latency(times), "macro_f1": f1, "weakest_labels": per_label,
+                      **({"strict": strict} if strict is not None else {}),
                       "coverage": round(len(keep) / total, 3), "fallback_rate": round(1 - len(keep) / total, 3)}}  # fmt: skip
 
 
@@ -291,11 +298,15 @@ async def _tara_routing(request: Request, prior: Answers | None = None) -> Resul
 
 
 async def _tara_emotion(request: Request, prior: Answers | None = None) -> Result:
-    return await _model_suite(request, EMOTION, _grade_emotion, prior)
+    return await _model_suite(
+        request, EMOTION, _grade_emotion, prior, exact=lambda o: o["command"].emotion or "neutral"
+    )
 
 
 async def _tara_persona(request: Request, prior: Answers | None = None) -> Result:
-    return await _model_suite(request, PERSONA, _grade_persona, prior)
+    return await _model_suite(
+        request, PERSONA, _grade_persona, prior, exact=lambda o: o["command"].persona or "assistant"
+    )
 
 
 # ── CodeLens ─────────────────────────────────────────────────────────────
@@ -562,10 +573,14 @@ SUITES = [
           "Labelled requests: does Tara pick the right action, kind of thing and tool?", _tara_routing, len(ROUTING),
           _fingerprint(ROUTING), ("ISO 25010 functional correctness", "NIST AI RMF valid & reliable")),
     Suite("tara.emotion", "tara", "Reads how you feel", "model", "emotion accuracy",
-          "Labelled messages: does Tara sense the feeling (close feelings count, e.g. stressed/anxious)?", _tara_emotion, len(EMOTION),
+          "Labelled messages: does Tara sense the feeling? Close feelings count as right (stressed/anxious, "
+          "angry/frustrated, sad/lonely, happy/excited/grateful); strict accuracy (exact feeling) is shown too.",
+          _tara_emotion, len(EMOTION),
           _fingerprint(EMOTION), ("ISO 25010 functional correctness", "NIST AI RMF valid & reliable")),
     Suite("tara.persona", "tara", "Picks the right expert", "model", "expert accuracy",
-          "Labelled questions: on Auto, does Tara answer as the expert a person would ask (chef, architect, listener…)?",
+          "Labelled questions: on Auto, does Tara answer as the expert a person would ask (chef, architect, listener…)? "
+          "Near experts count as right (architect/engineer, coach/interviewer, teacher/language tutor, "
+          "product/designer); strict accuracy (exact expert) is shown too.",
           _tara_persona, len(PERSONA), _fingerprint(PERSONA), ("ISO 25010 functional appropriateness", "NIST AI RMF valid & reliable")),
     Suite("tara.rules", "tara", "Works without the model", "app", "offline tool recognition",
           "Weather, news, time, timers, open and play are recognised even when the model is down.", _tara_rules, len(TOOL_RULES)),

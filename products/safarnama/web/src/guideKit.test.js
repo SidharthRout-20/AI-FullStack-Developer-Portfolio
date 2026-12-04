@@ -1,6 +1,6 @@
 import { CloudRain, Snowflake, Sun } from 'lucide-react'
 import { describe, expect, it } from 'vitest'
-import { costsById, dayCost, fitsLevel, inPlan, levelFor, lightestDay, rangeText, weatherIcon } from './guideKit'
+import { costsById, dayCost, fitsLevel, inPlan, levelFor, lightestDay, mergeStays, rangeText, sameStay, stayOrder, weatherIcon } from './guideKit'
 
 describe('the trip guide helpers', () => {
   it('read a cost range the way people say it, always marked as an estimate', () => {
@@ -47,5 +47,32 @@ describe('the trip guide helpers', () => {
     expect(weatherIcon({ code: 73 })).toBe(Snowflake)
     expect(weatherIcon({ rain: 80 })).toBe(CloudRain)
     expect(weatherIcon(null)).toBeNull()
+  })
+})
+
+describe('one list of places to stay', () => {
+  const tiers = { budget: { per_night: { min: 1500, max: 3000 } }, mid: { per_night: { min: 3000, max: 7000 } }, premium: { per_night: { min: 9000, max: 20000 } } }
+  const kalyan = { name: 'Hotel Kalyan', category: 'hotel', lat: 26.9124, lng: 75.7873, distance_m: 890, osm_id: 'n1' }
+  const homestay = { name: 'Chitra Katha Homestay', category: 'guest house', lat: 26.9200, lng: 75.8000, distance_m: 400, osm_id: 'n2' }
+  const liveKalyan = { id: 'lp1', name: 'Kalyan Hotel & Resort', lat: 26.9126, lng: 75.7871, per_night: 2500, total: 5000 }
+  const liveOther = { id: 'lp2', name: 'Atithi Guest House', lat: 26.9150, lng: 75.7900, per_night: 4500, total: 9000 }
+
+  it('puts a live price on the mapped place it belongs to, by name and position', () => {
+    expect(sameStay(kalyan, liveKalyan)).toBe(true)
+    expect(sameStay(kalyan, { ...liveKalyan, lat: 26.95 })).toBe(false) // same name, 4 km away: another place
+    expect(sameStay(homestay, liveOther)).toBe(false) // "Guest House" alone names no place
+  })
+
+  it('keeps every mapped place, adds hotels only the price search knows, bookable ones first', () => {
+    const list = mergeStays([kalyan, homestay], [liveOther, liveKalyan], { lat: 26.912, lng: 75.787 }, tiers)
+    expect(list).toHaveLength(3)
+    expect(list.find((x) => x.name === 'Hotel Kalyan').live.id).toBe('lp1')
+    expect(list.find((x) => x.name === 'Hotel Kalyan').level).toBe('budget')
+    const added = list.find((x) => x.key === 'live-lp2')
+    expect(added.level).toBe('mid')
+    expect(added.distance_m).toBeGreaterThan(0)
+    expect([...list].sort(stayOrder('budget')).map((x) => x.name)).toEqual(['Hotel Kalyan', 'Atithi Guest House', 'Chitra Katha Homestay'])
+    // at the mid level, the mid-level hotel comes first even though it costs more
+    expect([...list].sort(stayOrder('mid')).map((x) => x.name)).toEqual(['Atithi Guest House', 'Hotel Kalyan', 'Chitra Katha Homestay'])
   })
 })
