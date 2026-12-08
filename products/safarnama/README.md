@@ -8,7 +8,7 @@ real places, weather and routes, book through the providers, and keep bookings, 
 
 | | |
 | --- | --- |
-| **Status** | In development. It runs inside the portfolio today (`/safarnaama`) and is being moved to its own deployment. |
+| **Status** | Live inside the portfolio (`/safarnaama`): trips saved in Postgres, optional sign-in, plan quality measured on 30 recorded trips. Being moved to its own repository and deployment. |
 | **API** | [`api/`](api): FastAPI, Python package `safarnama` |
 | **Web** | [`web/`](web): React 19 + Vite, package `@safarnama/web` |
 | **Builds on** | [`packages/py-core`](../../packages/py-core) (`appcore`) and [`packages/web-core`](../../packages/web-core) (`@appcore/web`) |
@@ -25,11 +25,16 @@ real places, weather and routes, book through the providers, and keep bookings, 
   and redBus, then one tap to save the confirmation with the trip. Safarnaama never books or pays for anything.
 - **Budget, documents, companion and summary:** expenses in the local currency, a booking's cost follows its status,
   documents and checklists, an AI companion that uses the trip's real data, and ideas for the next trip.
+- **Heads-up alerts:** for the days ahead, rain or heat at an outdoor stop, a stop that is closed at its planned time,
+  or a leg that can't be made, each with a one-tap fix the trip owner confirms (no push notifications).
 
 Free providers only (no keys): Open-Meteo, Photon / Nominatim / Overpass (OpenStreetMap), OSRM, Frankfurter. The model
 calls go through `appcore`'s central Groq router (tasks `tripweaver.*`, registered in
 [`api/src/safarnama/tasks.py`](api/src/safarnama/tasks.py); the prefix keeps Safarnaama's former name so quota history
-stays continuous).
+stays continuous). Inside the portfolio, the control room (`/control`) can move these tasks to Claude Haiku within a
+monthly budget (USD 15 by default); when the budget is spent they fall back to Groq. Receipt reading always stays on
+Groq. Every model call is logged with its provider, tokens, time and list-price cost (never the prompt), so the Quality
+page shows the cost per trip.
 
 ## Layout
 
@@ -42,6 +47,10 @@ products/safarnama/
 │   │   ├── ecosystem.py   # trips, places, bookings, expenses, documents, companion, summary
 │   │   ├── logic.py       # pure rules: labels, schedules, budget, currency, titles (unit-tested)
 │   │   ├── travel.py      # routes, rush hour, pacing and wellbeing checks
+│   │   ├── stops.py       # stop rules: meals, own-stay places, repeated or nested stops folded into one visit
+│   │   ├── alerts.py      # heads-up alerts for the days ahead and their one-tap fixes
+│   │   ├── capacity.py    # shared AI capacity: a short countdown instead of a failed plan in a crowd
+│   │   ├── evals/         # plan-quality evaluation: 30 golden trips, scorer, recorded runs
 │   │   ├── tasks.py       # LLM tasks registered with the shared router
 │   │   ├── settings.py    # SafarnamaSettings (appcore's CoreSettings + Safarnaama's own)
 │   │   └── main.py        # standalone app: create_app()
@@ -81,4 +90,20 @@ npm run lint && npm test && npm run build
 
 Trips are stored in the `tripweaver` store: a Postgres schema of that name when `DATABASE_URL` is set (Neon in
 production), otherwise `data/tripweaver.sqlite3`. The schema and tables are created automatically on first start.
-Identity is a per-browser owner token (stored hashed); accounts (Google and email sign-in) are next.
+Identity is a per-browser owner token (stored hashed); signing in (Neon Auth) keeps trips across devices.
+
+## Plan quality
+
+`api/src/safarnama/evals/golden.json` holds 30 trip requests (one-day trips, several cities, groups of six, budgets
+that are too small, places outside India, a stop inside a park). The owner runs them against a real model:
+
+```bash
+python -m safarnama.evals --provider groq --pace-tpm 8000      # free tier: paced to stay under its minute limit
+python -m safarnama.evals --provider anthropic                 # needs ANTHROPIC_API_KEY; about 30 trips' worth of calls
+python -m safarnama.evals --score src/safarnama/evals/runs/<file>.json   # print the scores of a recorded run
+```
+
+Each run is saved under `evals/runs/`; CI only scores the recorded runs and never calls a model. The metrics (valid
+plans, salvaged replies, stops pinned on the map, places that can't be found anywhere, nested stops, feasible days,
+budget fit, time to a full plan, tokens and cost) have 95% confidence intervals and appear on the portfolio's Quality
+page as `safarnaama.plans`.

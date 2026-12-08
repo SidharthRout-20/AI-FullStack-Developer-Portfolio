@@ -55,9 +55,12 @@ describe('catalogue', () => {
 })
 
 describe('statuses reflect implementation', () => {
-  it('calls the featured products Beta until they are verified live', () => {
-    expect(PORTFOLIO.every((p) => p.status === 'beta')).toBe(true)
-    expect(LIVE_COUNT).toBe(0)
+  it('calls a featured product Live only once it is verified live, the rest Beta', () => {
+    const live = PORTFOLIO.filter((p) => p.status === 'live').map((p) => p.id)
+    expect(live).toEqual(['tripweaver']) // Safarnaama: Postgres, sign-in and measured plan quality, verified on the deployed site
+    expect(PORTFOLIO.filter((p) => p.status !== 'live').every((p) => p.status === 'beta')).toBe(true)
+    expect(LIVE_COUNT).toBe(1)
+    expect(PORTFOLIO.find((p) => p.id === 'tripweaver').lastVerified >= '2026-12-08').toBe(true)
   })
 })
 
@@ -74,7 +77,7 @@ describe('TripWeaver product definition', () => {
     const st = Object.fromEntries(tw.modules.map((m) => [m.id, m.status]))
     for (const m of ['food', 'shopping', 'experiences', 'maps']) expect(st[m]).toBe('partial') // ordering, stock, tours, transit need providers
     for (const m of ['planning', 'itinerary', 'discovery', 'weather', 'bookings', 'budget', 'companion', 'documents', 'post-trip']) expect(st[m]).toBe('available')
-    expect(tw.status).not.toBe('live')
+    expect(tw.statusNote).toMatch(/hands off/) // live, but never claims ordering or booking
   })
 })
 

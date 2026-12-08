@@ -39,8 +39,8 @@ per schema, with parameterised SQL only.
 | CodeLens | Indexed public GitHub repositories, their chunks and search index, who indexed each | `codelens` | Listed and deletable only by whoever indexed it; the link opens for anyone (public code, shareable with a new joiner) | Until deleted |
 | Jasoos | Investigations: the logs and notes you paste (secrets redacted before anything is stored or sent to the model), the analysis | `efi` | That person only | Until deleted |
 | Site | Visits: path, referring site, screen-width class, link tag; the visitor is a salted hash that changes daily (no IPs, no cookies) | `visits` | The site owner (Insights) | Kept (no personal data) |
-| Quality | Eval results (every run); the live call log: product, feature, model, outcome, latency, tokens (no content) | `evals` | Public (no personal data in either) | Results: kept; calls: 30 days |
-| Control room | Model provider settings, product switches, change history, monthly paid spend | `control` | The site owner | Kept |
+| Quality | Eval results (every run); the live call log: product, feature, provider, model, outcome, latency, tokens, list-price cost, and for Safarnaama the trip id the call belonged to (no content) | `evals` | Public, except the trip id: it is only used to add up the cost per trip and never leaves the server | Results: kept; calls: 30 days |
+| Control room | Model provider settings, product switches, change history, monthly paid spend (in total and per task) | `control` | The site owner | Kept |
 
 Secrets (API keys, the database URL, the owner key) live only in server environment variables; they are never sent to
 the browser, logged, or returned (a security control checks every public response).
