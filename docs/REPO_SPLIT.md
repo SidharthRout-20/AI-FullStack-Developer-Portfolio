@@ -1,7 +1,10 @@
 # One repository per product: the plan
 
-Status: names and visibility decided (below); nothing created yet. Creating repositories, moving secrets and changing deployments each need a
-go-ahead first.
+Status (8 Dec 2026): **step 1 under way.** [Safarnaama](https://github.com/SidharthRout-20/Safarnaama) and the shared
+core, [BackendCodeHub](https://github.com/SidharthRout-20/BackendCodeHub), have their own repositories with full
+history, CI and READMEs; Safarnaama pins the core as a git submodule at `core/`. The portfolio still builds from its own
+`products/safarnama` and `packages/` until it switches to pinned versions (next). Creating repositories, moving secrets
+and changing deployments each need a go-ahead first.
 
 ## Why
 
@@ -13,11 +16,11 @@ portfolio site keeps showing all of them.
 
 | Repository | Contents today | Notes |
 | --- | --- | --- |
-| `safarnaama` | `products/safarnama/api`, `products/safarnama/web` | Already self-contained: own package, own tests, mounted by the backend and aliased by the frontend. Easiest first. |
+| `Safarnaama` (created) | `products/safarnama/api`, `products/safarnama/web` | Already self-contained: own package, own tests, mounted by the backend and aliased by the frontend. Easiest first. |
 | `codelens` | `backend/app/products/{codelens,handover,readiness}.py`, `frontend/src/products/codelens` | Needs a small API package of its own, shaped like Safarnaama's (`codelens/api/src/codelens`), plus its web folder. |
 | `tara` | `backend/app/keeper`, `frontend/src/products/keeper`, `android/`, `.github/workflows/tara-*.yml`, `.github/scripts/tara_proposal.py` | The Android build and the voice-edit workflows move with it. |
 | `jasoos` | `backend/app/efi`, `frontend/src/products/efi` | Same shape as CodeLens. |
-| `appcore` | `packages/py-core` (Python `appcore`), `packages/web-core` (`@appcore/web`) | Shared by every product: versioned and pinned, so a change to it never breaks a product by surprise. |
+| `BackendCodeHub` (created; first proposed as `appcore`) | `packages/py-core` (Python `appcore`), `packages/web-core` (`@appcore/web`) | Shared by every product: versioned and pinned, so a change to it never breaks a product by surprise. |
 | this repository | the site, the control room, the in-development products | It keeps composing the products (below). |
 
 ## How the portfolio keeps using them
@@ -80,6 +83,14 @@ Each step is its own pull request and leaves the live site working.
   hides them, none of which move to a product repository.
 - `git subtree split` follows one folder. For products that first move into `products/<name>`, history from before the
   move stays here unless the split rewrites paths (`git filter-repo --path-rename`), which needs that tool installed.
+
+## Done so far (8 Dec 2026)
+
+- Histories split with `git subtree split` (`packages/` → BackendCodeHub, 10 commits; `products/safarnama` →
+  Safarnaama, 15 commits) and merged onto each new repository's first commit (no force-push). Both histories were
+  scanned first: no secrets, keys, `.env` files or client names; the `.env.example` files only ever held empty values.
+- Safarnaama uses the core as a pinned git submodule (`core/`), not a published package: no registry, and a core change
+  reaches Safarnaama only when its pin moves. Its tests, lint and build pass in that layout.
 
 ## Still to decide
 
