@@ -7,6 +7,97 @@ const FILES = import.meta.glob('./assets/destinations/*.webp', { eager: true, im
 const url = (file) => FILES[`./assets/destinations/${file}`]
 
 const SOURCES = {
+  "Delhi": {
+    "src": "delhi.webp",
+    "landmark": "India Gate",
+    "author": "AKS.9955",
+    "license": "CC BY-SA 4.0",
+    "source": "https://commons.wikimedia.org/wiki/File:India_Gate_front.jpg"
+  },
+  "Bhuj": {
+    "src": "bhuj.webp",
+    "landmark": "Aina Mahal",
+    "author": "Nizil Shah",
+    "license": "CC BY-SA 3.0",
+    "source": "https://commons.wikimedia.org/wiki/File:Damaged_Ainamahal_Bhuj_Kutch_Gujarat.jpg"
+  },
+  "Mumbai": {
+    "src": "mumbai.webp",
+    "landmark": "Gateway of India",
+    "author": "A.Savin",
+    "license": "FAL",
+    "source": "https://commons.wikimedia.org/wiki/File:Mumbai_03-2016_30_Gateway_of_India.jpg"
+  },
+  "Mount Abu": {
+    "src": "mount-abu.webp",
+    "landmark": "Nakki Lake",
+    "author": "CorrectKnowledge",
+    "license": "CC BY-SA 3.0",
+    "source": "https://commons.wikimedia.org/wiki/File:Nakki_Lake_during_daytime.JPG"
+  },
+  "Mysuru": {
+    "src": "mysuru.webp",
+    "landmark": "Chamundeshwari Temple",
+    "author": "Rithwik",
+    "license": "Public domain",
+    "source": "https://commons.wikimedia.org/wiki/File:Chamundeshwari_Temple_Mysore.jpg"
+  },
+  "Kochi": {
+    "src": "kochi.webp",
+    "landmark": "Chinese fishing nets, Fort Kochi",
+    "author": "Vyacheslav Argenberg",
+    "license": "CC BY 4.0",
+    "source": "https://commons.wikimedia.org/wiki/File:Kochi,_Fishing_nets_at_sunset,_Kerala,_India.jpg"
+  },
+  "Varkala": {
+    "src": "varkala.webp",
+    "landmark": "Varkala Beach",
+    "author": "Kondephy",
+    "license": "CC BY-SA 4.0",
+    "source": "https://commons.wikimedia.org/wiki/File:Varkala_beach_from_above.jpg"
+  },
+  "Gokarna": {
+    "src": "gokarna.webp",
+    "landmark": "A beach at Gokarna",
+    "author": "Aleksriis",
+    "license": "CC BY-SA 4.0",
+    "source": "https://commons.wikimedia.org/wiki/File:Delight_india.jpg"
+  },
+  "Malé": {
+    "src": "male.webp",
+    "landmark": "Malé Friday Mosque",
+    "author": "Zairon",
+    "license": "CC BY-SA 4.0",
+    "source": "https://commons.wikimedia.org/wiki/File:Male%27_Hukuru_Miskiy_1.jpg"
+  },
+  "Kandy": {
+    "src": "kandy.webp",
+    "landmark": "Temple of the Tooth",
+    "author": "A.Savin",
+    "license": "FAL",
+    "source": "https://commons.wikimedia.org/wiki/File:SL_Kandy_asv2020-01_img33_Sacred_Tooth_Temple.jpg"
+  },
+  "Kuala Lumpur": {
+    "src": "kuala-lumpur.webp",
+    "landmark": "Petronas Towers, from KL Tower",
+    "author": "Frostpolar",
+    "license": "CC BY-SA 4.0",
+    "source": "https://commons.wikimedia.org/wiki/File:Sky_Deck_at_Kuala_Lumpur_Tower_(Menara_KL),_Malaysia_on_28_July_2020_at_172828.jpg"
+  },
+  "Seoul": {
+    "src": "seoul.webp",
+    "landmark": "Bukchon Hanok Village",
+    "author": "Bgag",
+    "license": "CC0",
+    "source": "https://commons.wikimedia.org/wiki/File:Bukchon_Hanok_Village_01.jpg"
+  },
+  "Prague": {
+    "src": "prague.webp",
+    "landmark": "Charles Bridge",
+    "author": "A.Savin",
+    "license": "FAL",
+    "source": "https://commons.wikimedia.org/wiki/File:Prague_07-2016_view_from_Lesser_Town_Tower_of_Charles_Bridge_img3.jpg"
+  },
   "Goa": {
     "src": "goa.webp",
     "landmark": "Palolem Beach",
