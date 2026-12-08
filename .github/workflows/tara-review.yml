@@ -28,6 +28,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          submodules: recursive # read the shared core and Safarnaama too
 
       - uses: anthropics/claude-code-action@v1
         env:

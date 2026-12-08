@@ -16,6 +16,8 @@ jobs:
         working-directory: backend
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: recursive # packages/ and products/safarnama are pinned submodules
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -33,6 +35,8 @@ jobs:
         working-directory: frontend
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: recursive # packages/ and products/safarnama are pinned submodules
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -48,6 +52,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: recursive # packages/ and products/safarnama are pinned submodules
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -71,6 +77,8 @@ jobs:
         working-directory: products/safarnama/api
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: recursive # packages/ and products/safarnama are pinned submodules
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -88,6 +96,8 @@ jobs:
         working-directory: products/safarnama/web
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: recursive # packages/ and products/safarnama are pinned submodules
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -103,4 +113,6 @@ jobs:
     needs: [backend, frontend, core, safarnama-api, safarnama-web]
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: recursive # packages/ and products/safarnama are pinned submodules
       - run: docker build -t documind .

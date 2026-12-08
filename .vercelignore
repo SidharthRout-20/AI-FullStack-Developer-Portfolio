@@ -9,9 +9,12 @@ backend/data/
 **/.ruff_cache/
 .github/
 backend/scripts/
-# Monorepo packages: their sources are needed (frontend build, backend imports), their tests and installs are not.
+# Monorepo packages (pinned git submodules: packages/ is BackendCodeHub, products/safarnama is Safarnaama): their
+# sources are needed (frontend build, backend imports), their tests and installs are not.
 packages/*/node_modules/
 products/*/web/node_modules/
 products/*/web/dist/
 products/*/api/tests/
 products/*/api/data/
+# Safarnaama's own pinned copy of the shared core: the site uses packages/ instead.
+products/*/core/

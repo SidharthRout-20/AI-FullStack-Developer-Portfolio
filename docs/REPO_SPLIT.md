@@ -1,10 +1,10 @@
 # One repository per product: the plan
 
-Status (8 Dec 2026): **step 1 under way.** [Safarnaama](https://github.com/SidharthRout-20/Safarnaama) and the shared
-core, [BackendCodeHub](https://github.com/SidharthRout-20/BackendCodeHub), have their own repositories with full
-history, CI and READMEs; Safarnaama pins the core as a git submodule at `core/`. The portfolio still builds from its own
-`products/safarnama` and `packages/` until it switches to pinned versions (next). Creating repositories, moving secrets
-and changing deployments each need a go-ahead first.
+Status (8 Dec 2026): **step 1 done, pending a live check.** [Safarnaama](https://github.com/SidharthRout-20/Safarnaama)
+and the shared core, [BackendCodeHub](https://github.com/SidharthRout-20/BackendCodeHub), have their own repositories
+with full history, CI and READMEs. This repository now pins both as git submodules at the same paths as before
+(`products/safarnama`, `packages/`), so every import, alias and build path is unchanged; Vercel clones public
+submodules over HTTPS. Creating repositories, moving secrets and changing deployments each need a go-ahead first.
 
 ## Why
 
@@ -91,6 +91,10 @@ Each step is its own pull request and leaves the live site working.
   scanned first: no secrets, keys, `.env` files or client names; the `.env.example` files only ever held empty values.
 - Safarnaama uses the core as a pinned git submodule (`core/`), not a published package: no registry, and a core change
   reaches Safarnaama only when its pin moves. Its tests, lint and build pass in that layout.
+- The portfolio's copies became submodules of the new repositories, converted in place (the code was identical; only
+  the standalone files differ). CI checks out submodules recursively; links into them point at the new repositories.
+  How a change flows: edit the product's (or the core's) repository, then move the pin here (README, "Repository
+  layout").
 
 ## Still to decide
 

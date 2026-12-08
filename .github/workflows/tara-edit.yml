@@ -50,6 +50,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: main
+          submodules: recursive # read the shared core and Safarnaama too
           token: ${{ steps.bot.outputs.token }}
 
       - name: One proposal at a time

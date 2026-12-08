@@ -112,7 +112,7 @@ chunks with their fused scores, and the route taken.
 
 ## Engineering decisions
 
-**One storage abstraction, two engines.** `appcore/db.py` ([packages/py-core](packages/py-core)) writes portable SQL once. Locally each product gets its own
+**One storage abstraction, two engines.** `appcore/db.py` ([packages/py-core](https://github.com/SidharthRout-20/BackendCodeHub/tree/main/py-core)) writes portable SQL once. Locally each product gets its own
 SQLite file. When a `DATABASE_URL` is present (Neon on Vercel), the same code runs on Postgres with an identical layout
 (each SQLite file is a Postgres schema with the same tables, columns and indexes: `keeper.entries`, `evolve.docs`) and
 a PgBouncer-safe psycopg 3 connection (no server-side prepared statements). Serverless instances share no disk, so this
@@ -208,7 +208,7 @@ the user deletes the investigation. Investigation content is never used for trai
 | POST | `/api/efi/investigations/{id}/feedback` | Record the confirmed root cause |
 | GET | `/api/efi/investigations/{id}/artifacts/{A1}?line=&radius=` | Redacted lines around evidence, while retained |
 
-**Database** (additive, through `appcore/db.py` ([packages/py-core](packages/py-core))): schema `efi` on Postgres (or `efi.sqlite3` locally) with tables
+**Database** (additive, through `appcore/db.py` ([packages/py-core](https://github.com/SidharthRout-20/BackendCodeHub/tree/main/py-core))): schema `efi` on Postgres (or `efi.sqlite3` locally) with tables
 `investigations` (owner, title, status, JSON report, `version` for optimistic concurrency), `artifacts` (redacted text
 with `expires_at`) and `usage_log` (model, calls, token counts, duration, status; no prompt contents). They are
 created automatically at startup; no existing table is changed.
@@ -228,20 +228,20 @@ Groq free-tier limits apply and are not guaranteed.
 
 ## Central Groq LLM router
 
-Every model call in the app goes through one router ([backend/app/llm](packages/py-core/src/appcore/llm)). Application code declares a
+Every model call in the app goes through one router ([backend/app/llm](https://github.com/SidharthRout-20/BackendCodeHub/tree/main/py-core/src/appcore/llm)). Application code declares a
 *task* (`"tripweaver.plan"`, `"keeper.photo"`, `"efi.investigate"`…), never a model ID. The router picks the most
 suitable **free-tier Groq** model for that request, deterministically, without spending a model call on the decision.
 
-1. **Classify** ([classify.py](packages/py-core/src/appcore/llm/classify.py)): complexity (simple → standard → complex → advanced) from the
+1. **Classify** ([classify.py](https://github.com/SidharthRout-20/BackendCodeHub/blob/main/py-core/src/appcore/llm/classify.py)): complexity (simple → standard → complex → advanced) from the
    task profile plus measurable signals (context size, multi-step wording, tool count), and, independently, modality
    (text / image / audio), structured-output needs (JSON, schema, strict), tool calling and quota priority
    (1 EFI, 2 Safarnaama, 3 other products and Labs, 4 background jobs).
-2. **Registry + discovery** ([catalog.py](packages/py-core/src/appcore/llm/catalog.py)): capabilities are written from Groq's
+2. **Registry + discovery** ([catalog.py](https://github.com/SidharthRout-20/BackendCodeHub/blob/main/py-core/src/appcore/llm/catalog.py)): capabilities are written from Groq's
    documentation (verified 2026-11-14); unverified capabilities are `None` and never relied on. `GET /openai/v1/models`
    (cached 6 h) says what this key can see right now; listed-but-unknown models are recorded and never selected,
    registry models the API no longer lists are treated as removed. Only models in Groq's free-plan limit table are
    eligible; "contact sales" models never are.
-3. **Hard filters, then scores** ([router.py](packages/py-core/src/appcore/llm/router.py)): endpoint, modality, verified capabilities,
+3. **Hard filters, then scores** ([router.py](https://github.com/SidharthRout-20/BackendCodeHub/blob/main/py-core/src/appcore/llm/router.py)): endpoint, modality, verified capabilities,
    free-tier eligibility, availability, context fit, quota and a reasoning floor per complexity are filters; among what
    remains, the smallest adequate model wins (production over preview, speed, remaining quota). A text-only model can
    never win an image request, a safety model is never a general model, Whisper is never a chat model.
@@ -250,7 +250,7 @@ suitable **free-tier Groq** model for that request, deterministically, without s
    only falls back to larger contexts. The complexity floor is never relaxed, so an EFI investigation is never
    silently downgraded. When nothing eligible is left: a controlled error ("nothing was charged, no paid provider was
    used, retry in N s"). There is no code path to a paid provider.
-5. **Quota & transparency** ([quota.py](packages/py-core/src/appcore/llm/quota.py)): `x-ratelimit-*` headers are tracked per model
+5. **Quota & transparency** ([quota.py](https://github.com/SidharthRout-20/BackendCodeHub/blob/main/py-core/src/appcore/llm/quota.py)): `x-ratelimit-*` headers are tracked per model
    (requests/day, tokens/minute, resets); lower priorities may not spend the last 2/5/15 % of a model's daily
    requests. Each decision records task, complexity, modality, candidates and rejections with reasons, the selected
    model, fallbacks, tokens (actual or estimated), latency and rate-limit state, never prompts or outputs. Admins
@@ -266,10 +266,10 @@ receipts) → `qwen/qwen3.8-27b` (preview, the only verified vision model); audi
 
 ## Safarnaama (formerly TripWeaver): travel
 
-Safarnaama is being separated into its own product: **[products/safarnama](products/safarnama/README.md)** holds its
-API (`api/`, Python package `safarnama`) and web app (`web/`), with their own tests, settings and README. The portfolio
-backend mounts its API at `/api/trips` and the portfolio frontend embeds the app at `/safarnaama`, so both deployments
-keep serving it while Safarnaama gets its own.
+Safarnaama has its own repository, **[SidharthRout-20/Safarnaama](https://github.com/SidharthRout-20/Safarnaama#readme)**:
+its API (`api/`, Python package `safarnama`) and web app (`web/`), with their own tests, CI, settings and README. This
+repository pins it as a git submodule at `products/safarnama`; the portfolio backend mounts its API at `/api/trips` and
+the frontend embeds the app at `/safarnaama`.
 
 ---
 
@@ -309,11 +309,11 @@ A monorepo: the portfolio, the shared core it is built on, and products that are
 ├── android/              # Tara as an Android app (Trusted Web Activity), built in CI
 ├── docs/HOW_IT_WORKS.md  # the architecture and frontend-methods explainer
 ├── docs/SECURITY_AND_DATA.md  # data map, per-person isolation, network security
-├── packages/
+├── packages/             # BackendCodeHub, pinned (git submodule): the shared core
 │   ├── py-core/          # appcore: storage (SQLite / Postgres), doc store, LLM router + clients, security, settings
 │   └── web-core/         # @appcore/web: UI primitives, router, HTTP / SSE, light-dark mode, design system
 ├── products/
-│   └── safarnama/        # travel product: api/ (FastAPI, package `safarnama`) and web/ (React), own tests and docs
+│   └── safarnama/        # Safarnaama, pinned (git submodule): api/ (FastAPI) and web/ (React), own tests and docs
 ├── documents/            # files DocuMind indexes on startup
 ├── index.py              # Vercel entry point for the portfolio API (puts packages/ and products/ on the path)
 ├── Dockerfile            # single-container build: SPA + API
@@ -323,6 +323,18 @@ A monorepo: the portfolio, the shared core it is built on, and products that are
 Each package and product has its own README. Shared code lives only in `packages/`; products depend on it, never on
 each other or on the portfolio.
 
+**Two folders are other repositories.** `packages/` is [BackendCodeHub](https://github.com/SidharthRout-20/BackendCodeHub)
+(the shared core) and `products/safarnama` is [Safarnaama](https://github.com/SidharthRout-20/Safarnaama), each pinned
+to a commit as a git submodule. Change them in their own repositories, then move the pin here:
+
+```bash
+git submodule update --remote products/safarnama    # or packages; takes the latest main of that repository
+git add products/safarnama && git commit -m "Safarnaama: <what changed>"
+```
+
+A change to the core reaches Safarnaama's own repository when its `core/` pin moves, and the site when `packages/`
+moves. Vercel clones public submodules over HTTPS on every build.
+
 ---
 
 ## Running locally
@@ -330,6 +342,10 @@ each other or on the portfolio.
 **Prerequisites:** Python 3.12, Node 22.12+, and a free [Groq API key](https://console.groq.com/keys).
 
 ```bash
+# 0. Clone with the pinned submodules (packages/ and products/safarnama)
+git clone --recurse-submodules https://github.com/SidharthRout-20/AI-FullStack-Developer-Portfolio.git
+#    already cloned? git submodule update --init --recursive
+
 # 1. Configuration
 cp .env.example .env            # set GROQ_API_KEY; every other setting has a safe default
 
