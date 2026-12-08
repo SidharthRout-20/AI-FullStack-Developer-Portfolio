@@ -19,7 +19,8 @@ from tests.conftest import TRIP_REQ, FakeTools, parse_sse
 def test_stops_that_are_part_of_the_day_not_places():
     for name in ("Breakfast at Hotel", "Return & Rest at Hotel", "Drive to Eravikulam National Park",
                  "Lunch at Hotel or Park Café", "Dinner at Hotel’s In‑House Restaurant", "Check-in at your stay",
-                 "Farewell dinner at the homestay", "Pack and check out"):  # fmt: skip
+                 "Farewell dinner at the homestay", "Pack and check out", "Transit to Alleppey", "Lunch on board",
+                 "Breakfast on board the houseboat", "Check‑out and transit home"):  # fmt: skip
         assert stops.placeless(name), name
     for name in ("Tata Tea Museum (Munnar Tea Museum)", "Lunch at Saravana Bhavan", "Kannan Devan Tea Estate Walk",
                  "Mattupetty Dam & Echo Point", "Farewell Dinner at Rapsy Restaurant", "Munnar Market"):  # fmt: skip

@@ -24,7 +24,8 @@ import { Summary, TripGlance } from './Overview'
 import './styles/safarnama.css'
 import { Connector, DayCheck, DayHeader, StopDot, useDone } from './DayParts'
 import { DestinationStrip, HeroChip, PhotoCredits, PlaceImage, TripHero } from './Visuals'
-import { ACCENT, QuickPlan, usePlanStream } from './QuickPlan'
+import { ACCENT, ExampleLinks, PlannerWait, QuickPlan, usePlanStream } from './QuickPlan'
+import { exampleApi, exampleSlug, loadExample } from './examples'
 import { Handoff, LabelChips } from './parts'
 import { setAwayTrip } from './away'
 import { AwayCheck } from './AwayCheck'
@@ -64,7 +65,7 @@ export default function SafarnamaApp({ basePath = '' }) {
   return (
     <ProductShell name="Safarnaama" tagline="Tell it your budget, get the whole trip" icon={Luggage} product="safarnama"
       right={personal ? <PaletteButton onClick={look.recolour} /> : null}>
-      {tripId ? <TripView key={tripId} id={tripId} /> : <MyTrips />}
+      {exampleSlug(tripId) ? <ExampleView key={tripId} slug={exampleSlug(tripId)} /> : tripId ? <TripView key={tripId} id={tripId} /> : <MyTrips />}
     </ProductShell>
   )
 }
@@ -133,6 +134,7 @@ function MyTrips() {
           {mode !== 'ai' && <button type="button" className="inline-flex items-center gap-1 hover:text-white" onClick={() => setMode('ai')}><Wand2 className="size-3.5" /> Describe it in your words</button>}
           {mode !== 'manual' && <button type="button" className="inline-flex items-center gap-1 hover:text-white" onClick={() => setMode('manual')}><PencilLine className="size-3.5" /> Build it myself</button>}
         </p>
+        <ExampleLinks lead="Just looking? Open a trip it already planned:" className="text-center [&>div]:justify-center" />
         <ErrorNote message={error} />
       </div>
       {trips === null ? <Spinner label="Loading your trips…" /> : trips.length === 0 ? (
@@ -186,14 +188,16 @@ function MyTrips() {
 
 function Planner() {
   const [prompt, setPrompt] = useState('')
-  const { steps, busy, error, run } = usePlanStream()
+  const { steps, busy, error, wait, run, reset } = usePlanStream()
   return (
     <Card>
       <textarea id="trip-prompt" className={`${inputClass} min-h-28 text-[15px]`} value={prompt} onChange={(e) => setPrompt(e.target.value)} placeholder="Describe your trip: where (one or more places), when, how long, who's going, what you love…" />
       <div className="mt-3 flex flex-wrap items-center gap-2">{EXAMPLES.map((e) => <button key={e} type="button" className="chip" onClick={() => setPrompt(e)}>{e}</button>)}</div>
-      <Button accent={ACCENT} className="mt-4 w-full" onClick={() => void run(prompt)} busy={busy} disabled={prompt.trim().length < 10}><Wand2 className="size-4" /> Plan my trip</Button>
+      <Button accent={ACCENT} className="mt-4 w-full" onClick={() => void run(prompt)} busy={busy} disabled={prompt.trim().length < 10 || !!wait}><Wand2 className="size-4" /> Plan my trip</Button>
       {steps.length > 0 && <div className="mt-5"><JourneyLoader steps={steps} busy={busy} title="Your trip" to={(steps.find((s) => s.name === 'geocode' && s.done)?.detail ?? '').split(/[,(;]/)[0].trim() || 'Your trip'} /></div>}
+      {wait && <div className="mt-5"><PlannerWait wait={wait} onCancel={reset} /></div>}
       <div className="mt-3"><ErrorNote message={error} /></div>
+      {error && !busy && <ExampleLinks />}
     </Card>
   )
 }
@@ -273,6 +277,37 @@ function useVoter() {
     }
   }
   return [name, set]
+}
+
+/** An example trip: a saved snapshot of real planner output, opened read-only without the AI (see examples.js). */
+function ExampleView({ slug }) {
+  const personal = usePersonal()
+  const [snap, setSnap] = useState(undefined)
+  const [note, setNote] = useState(null)
+  const [pins, setPins] = useState([])
+  useEffect(() => {
+    let alive = true
+    loadExample(slug).then((s) => alive && setSnap(s ?? null)).catch(() => alive && setSnap(null))
+    return () => {
+      alive = false
+    }
+  }, [slug])
+  const api = useMemo(() => (snap ? exampleApi(snap) : null), [snap])
+  const trip = useMemo(() => (snap ? { ...snap.trip, role: 'example', example: snap.meta } : null), [snap])
+  if (snap === undefined) return <Spinner label="Opening the example…" />
+  if (!snap)
+    return (
+      <div className="space-y-3">
+        <ErrorNote message="That example isn't available." />
+        <button type="button" className="chip" onClick={() => navigate(appPath())}>← Plan a trip</button>
+      </div>
+    )
+  const none = () => {}
+  const planOwn = () => {
+    navigate(appPath())
+    window.scrollTo({ top: 0, behavior: 'smooth' })
+  }
+  return <TripScreen {...{ trip, api, personal, offline: false, error: null, setError: setNote, note, setNote, live: false, chat: false, setChat: none, pins, setPins, bookingPrefill: null, setBookingPrefill: none, keep: none, copy: planOwn, spent: 0, setSpent: none }} />
 }
 
 function TripView({ id }) {
@@ -392,6 +427,7 @@ function TripScreen({ trip, api, personal, offline, error, setError, note, setNo
   // The page ends with room (pb-20) for the floating companion button, so nothing stays hidden under it.
   const owner = trip.role === 'owner'
   const member = trip.role === 'member'
+  const example = trip.role === 'example'
   const money = useMoney(api, trip)
   const onSpent = () => {
     void money.reload()
@@ -422,7 +458,7 @@ function TripScreen({ trip, api, personal, offline, error, setError, note, setNo
             </button>
           )}
           {trip.weather_updated_at && <HeroChip><CloudSun className="size-3" /> {forecastFreshness(trip.weather_updated_at).label}</HeroChip>}
-          {!owner && <HeroChip tone="warn">{member ? 'Shared with you' : 'Read-only (created before trip ownership)'}</HeroChip>}
+          {example ? <HeroChip tone="warn">Example · planned {trip.example?.planned_on ?? ''}</HeroChip> : !owner && <HeroChip tone="warn">{member ? 'Shared with you' : 'Read-only (created before trip ownership)'}</HeroChip>}
           {live ? <HeroChip tone="good"><Users className="size-3" /> live</HeroChip> : offline && <HeroChip tone="warn"><WifiOff className="size-3" /> offline copy</HeroChip>}
         </>}
         actions={<>
@@ -432,7 +468,8 @@ function TripScreen({ trip, api, personal, offline, error, setError, note, setNo
             </button>
           )}
           {owner && <button type="button" className={btn} title="Create a new share link (the old one stops working)" onClick={() => void api.rotateShare().then((t) => { keep(t); setNote('New share link created; the old one no longer works.') })}><RefreshCw className="size-3.5" /><span className="sr-only sm:not-sr-only">New link</span></button>}
-          {!owner && <button type="button" className={btn} onClick={() => void copy()}><Copy className="size-3.5" /> Save a copy</button>}
+          {example ? <button type="button" className={btn} onClick={() => void copy()}><Wand2 className="size-3.5" /> Plan my own trip</button>
+            : !owner && <button type="button" className={btn} onClick={() => void copy()}><Copy className="size-3.5" /> Save a copy</button>}
           {owner && trip.status !== 'archived' && trip.phase === 'past' && <button type="button" className={btn} onClick={() => void api.update({ status: 'archived' }).then(keep)}>Archive</button>}
           {owner && trip.status === 'archived' && <button type="button" className={btn} onClick={() => void api.update({ status: 'planning' }).then(keep)}>Unarchive</button>}
         </>}
@@ -440,6 +477,11 @@ function TripScreen({ trip, api, personal, offline, error, setError, note, setNo
 
       {note && <p role="status" className="sticky top-16 z-30 rounded-xl bg-emerald-500/[0.12] px-3 py-2 text-[13px] text-emerald-200 backdrop-blur">{note} <button type="button" className="ml-2 text-emerald-300/70 hover:text-white" onClick={() => setNote(null)}>dismiss</button></p>}
       <ErrorNote message={error} />
+      {example && (
+        <p className="rounded-2xl border border-white/[0.07] bg-white/[0.03] px-4 py-3 text-[13px] text-ink-300">
+          This is a real plan Safarnaama made for “{trip.example?.prompt}”, saved so you can look around without waiting. Costs are typical prices, not quotes. <button type="button" className="font-semibold text-white underline-offset-2 hover:underline" onClick={() => void copy()}>Plan your own →</button>
+        </p>
+      )}
       {owner && trip.phase === 'past' && <Summary trip={trip} api={api} />}
       <TripGlance trip={trip} api={api} owner={owner} goTab={() => toBookings()} nudge={false} />
       <Guidebook trip={trip} api={api} owner={owner} member={member} keep={keep} setNote={setNote}
@@ -464,7 +506,7 @@ function TripScreen({ trip, api, personal, offline, error, setError, note, setNo
               <Budget key={spent} trip={trip} api={api} owner={owner} onTrip={keep} setNote={setNote} compact onChanged={onSpent} />
             </div>
           ),
-          pack: (owner || member) && <TripPack trip={trip} api={api} sum={money.sum} setNote={setNote} />,
+          pack: (owner || member || example) && <TripPack trip={trip} api={api} sum={money.sum} setNote={setNote} />,
           bookings: owner && (
             <div className="space-y-4">
               <Bookings trip={trip} api={api} setNote={setNote} prefill={bookingPrefill} onUsedPrefill={() => setBookingPrefill(null)} />

@@ -88,3 +88,24 @@ def test_trip_without_forecast_records_no_forecast_time(app_client):
     trip = events[-1][1]["trip"]
     assert trip["weather_updated_at"] is None
     assert not any("rain" in (d["weather"] or {}) for d in trip["days"])  # air quality may exist; no forecast
+
+
+def test_typed_request_keeps_group_size_and_budget(settings):
+    """'for 4 friends, total budget ₹40,000' typed in words: the trip keeps 4 travellers and the budget."""
+    from tests.conftest import PLAN, TRIP_REQ, FakeTools, ScriptedLLM
+
+    class Reader(ScriptedLLM):
+        RULES = [("Extract a trip request", {**TRIP_REQ, "party": "friends", "people": 4, "budget_total": "40,000",
+                                             "budget_currency": "inr"}), ("travel planner", PLAN)]  # fmt: skip
+
+    from fastapi.testclient import TestClient
+
+    from safarnama.main import create_app
+
+    with TestClient(create_app(settings, llm_factory=lambda _: Reader(), tools=FakeTools())) as c:
+        h = {"X-Trip-Owner": c.post("/api/trips/owner").json()["token"]}
+        c.post("/api/trips/plan", json={"prompt": "2 days in Lisbon for 4 friends, total budget ₹40,000"}, headers=h)
+        (listed,) = c.get("/api/trips", headers=h).json()
+        trip = c.get(f"/api/trips/{listed['id']}", headers=h).json()
+        assert trip["party"] == {"type": "friends", "travellers": 4}
+        assert trip["budget"]["total"] == 40000 and trip["budget"]["currency"] == "INR"
