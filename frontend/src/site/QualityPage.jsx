@@ -186,6 +186,7 @@ export function QualityPage() {
         </section>
 
         <HistoryPanel suites={shown} />
+        {results['safarnaama.plans']?.extra?.providers && (product === 'all' || product === 'safarnaama') && <PlansPanel r={results['safarnaama.plans']} />}
         <TrafficPanel product={product} />
         {results['platform.security'] && <SecurityPanel r={results['platform.security']} />}
         <Standards />
@@ -456,6 +457,11 @@ function TrafficPanel({ product }) {
             <Stat icon={Timer} label="Latency p50 / p95" value={`${ms(total.p50_ms)} / ${ms(total.p95_ms)}`} tone="text-white" hint="answered calls" />
             <Stat icon={Cpu} label="Fell back to another model" value={pct(total.fallback_rate)} tone="text-white" hint={total.avg_tokens ? `≈ ${total.avg_tokens} tokens a call` : 'tokens not reported'} />
           </div>
+          {data.per_trip && (!only || only === 'safarnaama') && (
+            <p className="mt-3 text-[12.5px] text-ink-300">
+              <span className="font-semibold text-white">Safarnaama, cost per trip:</span> {usd(data.per_trip.usd_median)} median ({usd(data.per_trip.usd_p95)} at p95) over {data.per_trip.trips} trip{data.per_trip.trips === 1 ? '' : 's'} planned in this period, about {data.per_trip.tokens_median.toLocaleString()} tokens and {data.per_trip.calls_per_trip} model calls each (understand, plan, guide, companion…). {data.per_trip.list_price_note}
+            </p>
+          )}
           <div className="mt-4 overflow-x-auto rounded-xl border border-white/[0.06]">
             <table className="w-full min-w-[560px] text-left text-[12px]">
               <thead className="bg-ink-900 text-ink-500">
@@ -493,6 +499,56 @@ function TrafficPanel({ product }) {
           )}
         </>
       )}
+    </section>
+  )
+}
+
+const usd = (v) => (v == null ? '—' : v < 0.01 ? `$${v.toFixed(4)}` : `$${v.toFixed(2)}`)
+const rate = (r) => (r?.value == null ? '—' : `${pct(r.value)} (${r.k}/${r.n})`)
+
+/** Safarnaama's plan quality, side by side for each provider recorded: the numbers behind "plans you can use". */
+const PLAN_ROWS = [
+  ['Plans passing every check', (m) => rate(m.passing)],
+  ['… every check but the name check', (m) => rate(m.passing_if_names_ok)],
+  ['Valid plans (every day planned)', (m) => rate(m.valid)],
+  ['Replies repaired (cut off or re-asked)', (m) => rate(m.repaired)],
+  ['Places pinned on the map', (m) => rate(m.pin_rate)],
+  ['Places the map and Wikidata couldn’t confirm', (m) => rate(m.unverified_rate)],
+  ['Plans with a stop inside another', (m) => rate(m.nested_plans)],
+  ['Feasible schedules', (m) => rate(m.feasible)],
+  ['Estimate within budget', (m) => rate(m.within_budget)],
+  ['Impossible budget flagged', (m) => rate(m.too_small_budget_flagged)],
+  ['Itinerary ready p50 / p95', (m) => `${m.plan_p50_s ?? '—'} s / ${m.plan_p95_s ?? '—'} s`],
+  ['Guide p50 / p95', (m) => `${m.guide_p50_s ?? '—'} s / ${m.guide_p95_s ?? '—'} s`],
+  ['Tokens per trip', (m) => m.tokens_per_trip?.toLocaleString() ?? '—'],
+  ['Cost per trip (list price)', (m) => (m.usd_per_trip == null ? '—' : `${usd(m.usd_per_trip)}${m.inr_per_trip != null ? ` · ₹${m.inr_per_trip.toFixed(2)}` : ''}`)],
+]
+const PROVIDER = { groq: 'Groq (site router, gpt-oss-120b)', anthropic: 'Claude Haiku 5.5' }
+
+function PlansPanel({ r }) {
+  const p = r.extra.providers
+  const cols = Object.keys(p)
+  const golden = p[cols[0]].cases + (p[cols[0]].unmeasured?.length ?? 0)
+  return (
+    <section aria-labelledby="plans-title" className="mt-10 rounded-3xl border border-white/[0.07] bg-ink-900/60 p-5">
+      <h2 id="plans-title" className="flex items-center gap-2 text-[16px] font-semibold text-white"><FlaskConical className="size-4 text-cyan-300" /> Safarnaama plan quality</h2>
+      <p className="mt-1 text-[12.5px] text-ink-400">The {golden} golden trips, planned live by the site owner with real map and weather services and recorded; scored here without calling a model. Each rate shows the count behind it. Cost is at list price, also for runs on a free tier.</p>
+      <div className="mt-4 overflow-x-auto rounded-xl border border-white/[0.06]">
+        <table className="w-full min-w-[480px] text-left text-[12px]">
+          <thead className="bg-ink-900 text-ink-500">
+            <tr><th className="px-3 py-1.5 font-medium">Measure</th>{cols.map((c) => <th key={c} className="px-3 py-1.5 font-medium">{PROVIDER[c] ?? c}<span className="block font-normal">{p[c].ran_at?.slice(0, 10)}</span></th>)}</tr>
+          </thead>
+          <tbody>
+            {PLAN_ROWS.map(([label, f]) => (
+              <tr key={label} className="border-t border-white/[0.05] text-ink-200">
+                <td className="px-3 py-1.5 text-ink-300">{label}</td>
+                {cols.map((c) => <td key={c} className="px-3 py-1.5 tabular-nums">{f(p[c])}</td>)}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {cols.some((c) => p[c].unmeasured?.length) && <p className="mt-2 text-[11.5px] text-ink-500">Not measured (the free tier had no model for them at that moment): {cols.flatMap((c) => p[c].unmeasured ?? []).join(', ')}.</p>}
     </section>
   )
 }
