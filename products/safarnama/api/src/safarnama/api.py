@@ -32,6 +32,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from appcore.accounts import Accounts, SignInError
 from appcore.ai import llm_failure, sse
 from appcore.guardrails import normalize
+from appcore.llm.router import CALL_TAGS
 from appcore.security import limiter, rate_limit_value
 from safarnama import guide as trip_guide
 from safarnama import liteapi as trip_live
@@ -39,7 +40,15 @@ from safarnama import logic as trip_logic
 from safarnama.capacity import Busy
 from safarnama.service import TripService
 
-router = APIRouter(prefix="/api/trips", tags=["tripweaver"])
+
+async def _tag_trip(request: Request) -> None:
+    """Model calls made for one trip carry its id in the call log (never shown publicly), so the Quality and control
+    pages can add up what a trip cost. Async on purpose: it runs in the request's own context, so the tag holds."""
+    if trip_id := request.path_params.get("trip_id"):
+        CALL_TAGS.set({"trip": str(trip_id)[:40]})
+
+
+router = APIRouter(prefix="/api/trips", tags=["tripweaver"], dependencies=[Depends(_tag_trip)])
 _TOKEN = re.compile(r"^[A-Za-z0-9_-]{24,128}$")
 HHMM = r"^([01]\d|2[0-3]):[0-5]\d$"
 CUR = r"^[A-Za-z]{3}$"
@@ -190,6 +199,9 @@ class PlanIn(In):
     # places with it; Safarnaama never states prices).
     budget: float | None = Field(None, gt=0, le=10_000_000)
     currency: str | None = Field(None, pattern=CUR)
+    # The spending level picked in the quick planner: the stays and the cost card follow it, not the cheapest level the
+    # budget number happens to cover.
+    stay_level: Literal["budget", "mid", "premium"] | None = None
 
 
 class DestinationIn(In):
@@ -408,7 +420,7 @@ async def plan(request: Request, body: PlanIn, svc: Trips, w: Caller) -> Streami
     async def events() -> AsyncIterator[dict[str, Any]]:
         async for ev in svc.plan(
             normalize(body.prompt), today, owner, party=body.party, travellers=body.travellers,
-            budget=body.budget, currency=body.currency.upper() if body.currency else None,
+            budget=body.budget, currency=body.currency.upper() if body.currency else None, stay_level=body.stay_level,
         ):  # fmt: skip
             if ev.get("event") == "done":
                 ev = {**ev, "trip": svc.view(ev["trip"], "owner")}  # never the owner hash
@@ -516,6 +528,34 @@ async def weather_check(request: Request, trip_id: str, svc: Trips, w: Caller) -
     trip, _ = access(svc, trip_id, w, "owner")
     out = await _guard(svc.weather_check(trip))
     return {**out, "trip": svc.view(out["trip"], "owner")}
+
+
+class TodayIn(In):
+    today: dt.date | None = None  # the traveller's own date (their time zone), else the server's
+
+
+def _today(given: dt.date | None) -> dt.date:
+    server = dt.date.today()
+    return given if given and abs((given - server).days) <= 1 else server  # never more than a day off
+
+
+@router.get("/{trip_id}/disruptions")
+def disruptions(trip_id: str, svc: Trips, w: Caller, today: dt.date | None = None) -> dict[str, Any]:
+    """What could spoil a stop still ahead (rain or heat at an outdoor stop, closed at the planned time, a leg you
+    can't make), each with at most one suggested fix. Read-only; computed from the stored trip."""
+    trip, _ = access(svc, trip_id, w, "member")
+    return {"disruptions": svc.disruptions(trip, _today(today))}
+
+
+@router.post("/{trip_id}/disruptions/{alert_id}/apply")
+@limiter.limit("30/minute")
+async def apply_disruption(
+    request: Request, trip_id: str, alert_id: str, body: TodayIn, svc: Trips, w: Caller
+) -> dict[str, Any]:
+    """Apply one suggested fix after the owner confirmed it."""
+    trip, _ = access(svc, trip_id, w, "owner")
+    updated = await _guard(svc.apply_disruption_fix(trip, alert_id[:20], _today(body.today)))
+    return {"trip": svc.view(updated, "owner"), "disruptions": svc.disruptions(updated, _today(body.today))}
 
 
 @router.post("/{trip_id}/votes")

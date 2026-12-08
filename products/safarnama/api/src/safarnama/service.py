@@ -32,8 +32,9 @@ from pydantic import Field, field_validator, model_validator
 
 from appcore.ai import Lenient, ask_json
 from appcore.docstore import DocStore, new_id
+from appcore.llm.router import CALL_TAGS
+from safarnama import alerts, stops, travel
 from safarnama import logic as trip_logic
-from safarnama import stops, travel
 from safarnama.capacity import Capacity
 from safarnama.ecosystem import TripEcosystem
 from safarnama.guide import GuideMixin
@@ -48,11 +49,22 @@ RAINY = 60  # % precipitation probability that counts as a wet day
 OVERPASS = ("https://overpass-api.de/api/interpreter",)
 
 
+def _country_or_none(v: Any) -> Any:
+    """A country the map can use: a name or a two-letter code ("NP"); a single letter (a small model once wrote "N"
+    for Nepal) says nothing, so it is dropped rather than filtering out every real match."""
+    return None if isinstance(v, str) and len(v.strip()) < 2 else v
+
+
 class Leg(Lenient):
     destination: str = Field(max_length=120)
     country: str | None = Field(None, max_length=60)
     region: str | None = Field(None, max_length=80)  # state / province: tells Manali (Himachal) from Manali (Chennai)
     days: int = Field(1, ge=1, le=10)
+
+    @field_validator("country", mode="before")
+    @classmethod
+    def _country(cls, v: Any) -> Any:
+        return _country_or_none(v)
 
     @field_validator("days", mode="before")
     @classmethod
@@ -66,6 +78,12 @@ class Leg(Lenient):
 class TripRequest(Lenient):
     destination: str = Field(max_length=120)
     country: str | None = Field(None, max_length=60)
+
+    @field_validator("country", mode="before")
+    @classmethod
+    def _country(cls, v: Any) -> Any:
+        return _country_or_none(v)
+
     region: str | None = Field(None, max_length=80)
     start_date: dt.date | None = None
     days: int = Field(3, ge=1, le=10)
@@ -298,7 +316,8 @@ class Replan(Lenient):
         return days
 
 
-UNDERSTAND_SYSTEM = """Extract a trip request as JSON: {"destination": str (city/region), "country": str|null,
+UNDERSTAND_SYSTEM = """Extract a trip request as JSON: {"destination": str (city/region), "country": str|null (its full
+English name, e.g. "Nepal"),
 "region": str|null (the state or province it is in, e.g. "Himachal Pradesh" for Manali; null if unsure),
 "start_date": "YYYY-MM-DD"|null (resolve relative dates from today), "days": int (1-10, default 3),
 "interests": [str], "pace": "relaxed"|"balanced"|"packed", "travellers": str|null,
@@ -383,9 +402,15 @@ def _country(c: Any) -> str:
     return _COUNTRY_ALIASES.get(folded, folded)
 
 
-def same_country(a: Any, b: Any) -> bool:
-    """ "Netherlands" is "The Netherlands", "UK" is "United Kingdom", "Turkey" is "Türkiye"."""
-    return bool(a) and bool(b) and _country(a) == _country(b)
+def same_country(a: Any, b: Any, code: str | None = None) -> bool:
+    """ "Netherlands" is "The Netherlands", "UK" is "United Kingdom", "Turkey" is "Türkiye"; with the geocoder's
+    two-letter `code` for `b`, "NP" is Nepal too."""
+    if not (a and b):
+        return False
+    if _country(a) == _country(b):
+        return True
+    a = str(a).strip()
+    return bool(code) and len(a) == 2 and a.upper() == str(code).upper()
 
 
 def _pick(candidates: list[dict[str, Any]], name: str) -> dict[str, Any]:
@@ -418,6 +443,12 @@ def _city(x: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _not_country(xs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The cities among same-name matches, if any: "Singapore" is both a country (GeoNames PCLI) and its capital
+    (PPLC), and a trip there means the city; a country alone ("Pakistan") stays a country."""
+    return [x for x in xs if not str(x.get("feature_code") or "").startswith("PCL")] or xs
+
+
 def _significant(x: dict[str, Any]) -> bool:
     """A city or town people travel to, not a hamlet that shares the name: a capital or seat, or 5,000+ people."""
     code = str(x.get("feature_code") or "")
@@ -436,8 +467,31 @@ def _geo_id(key: tuple[str, float, float]) -> str:
     return hashlib.sha256(f"{key[0]}|{key[1]:.2f}|{key[2]:.2f}".encode()).hexdigest()[:32]
 
 
+def _area_box(south: Any, west: Any, north: Any, east: Any) -> dict[str, list[float]]:
+    """{"bbox": [south, west, north, east]} when the map's answer is an area worth checking stops against (a park or
+    a fort, bigger than a building and smaller than a district); {} for a point or a whole region."""
+    try:
+        s, w, n, e = (float(v) for v in (south, west, north, east))
+    except (TypeError, ValueError):
+        return {}
+    if not (0.0015 <= max(n - s, e - w) <= 0.6) or n < s or e < w:
+        return {}
+    return {"bbox": [round(s, 5), round(w, 5), round(n, 5), round(e, 5)]}
+
+
+# The spending level picked in the quick planner, in the words the planner model reads.
+STAY_WORDS = {"budget": "easy on the wallet (guest houses, street food, buses)",
+              "mid": "comfortable (good 3-star hotels, sit-down restaurants, cabs where useful)",
+              "premium": "a treat (fine hotels and resorts, the best restaurants, private transfers)"}  # fmt: skip
+
+
 class ProviderBusy(Exception):
     """A provider answered but couldn't serve the request (rate limit, error page, malformed body)."""
+
+
+MAP_BUSY = (
+    "The map service isn't answering right now, so the destination couldn't be looked up. Please try again in a minute."
+)
 
 
 def _english(tags: dict[str, Any]) -> dict[str, Any]:
@@ -497,21 +551,32 @@ class Tools:
         name: "Goa" alone matches Genoa (Italy) first in Open-Meteo, and its Indian matches are villages, because Goa
         is a state. With a `region` (state / province), a town there wins over a bigger namesake elsewhere: "Manali"
         alone is a Chennai suburb (35,000 people) before the Himachal hill town (8,000). Open-Meteo first (it gives the
-        timezone), then OpenStreetMap, which knows states and regions."""
-        r = await self.client.get("https://geocoding-api.open-meteo.com/v1/search", params={"name": name, "count": 10})
-        results = r.json().get("results") or []
+        timezone), then OpenStreetMap, which knows states and regions. Raises ProviderBusy when nothing was found and
+        Open-Meteo didn't answer, so the traveller is told to retry rather than that the place doesn't exist."""
+        try:
+            r = await self.client.get(
+                "https://geocoding-api.open-meteo.com/v1/search", params={"name": name, "count": 10}
+            )
+            answered = r.status_code == 200
+            results = (r.json().get("results") or []) if answered else []
+        except (httpx.HTTPError, ValueError):
+            answered, results = False, []
         if country:
-            results = [x for x in results if same_country(country, x.get("country"))]
+            results = [x for x in results if same_country(country, x.get("country"), x.get("country_code"))]
         if region:
             local = [x for x in results if _same(name, x.get("name")) and region_match(region, x)]
             if local:
-                return _city(_pick([y for y in local if _significant(y)] or local, name))
+                return _city(_pick(_not_country([y for y in local if _significant(y)] or local), name))
         good = [x for x in results if _same(name, x.get("name")) and _significant(x)]
         if good:
-            return _city(_pick(good, name))
+            return _city(_pick(_not_country(good), name))
         if hit := await self._nominatim_city(name, country, region):
             return hit
-        return _city(results[0]) if results else None  # last resort, still in the right country
+        if results:
+            return _city(results[0])  # last resort, still in the right country
+        if not answered:
+            raise ProviderBusy("the place search didn't answer")
+        return None
 
     async def _nominatim_city(self, name: str, country: str | None, region: str | None = None) -> dict[str, Any] | None:
         query = ", ".join(x for x in (name, region, country) if x)
@@ -530,7 +595,7 @@ class Tools:
                 await asyncio.sleep(max(0.0, 1.05 - (time.monotonic() - started)))
         for row in rows:
             got_country = (row.get("address") or {}).get("country")
-            if country and not same_country(country, got_country):
+            if country and not same_country(country, got_country, (row.get("address") or {}).get("country_code")):
                 continue
             out = {"name": name.strip().title() if name.islower() else name.strip(), "country": got_country or country,
                    "lat": float(row["lat"]), "lng": float(row["lon"]), "timezone": None}  # fmt: skip
@@ -600,7 +665,9 @@ class Tools:
         lng, lat = feats[0]["geometry"]["coordinates"]
         props = feats[0].get("properties", {})
         label = ", ".join(filter(None, [props.get("name"), props.get("street"), props.get("city")]))
-        return _near({"lat": lat, "lng": lng, "label": label, "name": props.get("name")}, near)
+        ext = props.get("extent")  # [west, north, east, south] for an area (a park, a fort): its outline's box
+        box = _area_box(ext[3], ext[0], ext[1], ext[2]) if isinstance(ext, list) and len(ext) == 4 else {}
+        return _near({"lat": lat, "lng": lng, "label": label, "name": props.get("name"), **box}, near)
 
     async def _nominatim(self, query: str, near: tuple[float, float]) -> dict[str, Any] | None:
         box = f"{near[1] - 0.5},{near[0] + 0.5},{near[1] + 0.5},{near[0] - 0.5}"  # left,top,right,bottom
@@ -634,6 +701,9 @@ class Tools:
         row = rows[0]
         label = row.get("display_name", "").split(",")[0]
         hit = {"lat": float(row["lat"]), "lng": float(row["lon"]), "label": label, "name": row.get("name") or label}
+        bb = row.get("boundingbox")  # [south, north, west, east], as strings
+        if isinstance(bb, list) and len(bb) == 4:
+            hit |= _area_box(bb[0], bb[2], bb[1], bb[3])
         return _near(hit, near)
 
     async def forecast(self, lat: float, lng: float, tz: str | None) -> dict[str, dict[str, Any]]:
@@ -930,9 +1000,13 @@ class TripService(TripEcosystem, GuideMixin):
         travellers: int | None = None,
         budget: float | None = None,
         currency: str | None = None,
+        stay_level: str | None = None,
     ) -> AsyncIterator[dict[str, Any]]:
         def step(name: str, detail: str) -> dict[str, Any]:
             return {"event": "step", "step": name, "detail": detail}
+
+        trip_id = new_id()  # chosen up front: every model call for this trip is logged under it (cost per trip)
+        CALL_TAGS.set({"trip": trip_id})
 
         req = await ask_json(
             self.get_llm,
@@ -967,7 +1041,10 @@ class TripService(TripEcosystem, GuideMixin):
         destinations: list[dict[str, Any]] = []
         first_day = 1
         for leg in legs:
-            place = await self.tools.geocode_city(leg.destination, leg.country, region=leg.region)
+            try:
+                place = await self.tools.geocode_city(leg.destination, leg.country, region=leg.region)
+            except ProviderBusy as e:
+                raise HTTPException(503, MAP_BUSY) from e
             if place is None:
                 raise HTTPException(422, f"Couldn't find “{leg.destination}” on the map.")
             if place.get("scope") == "country":
@@ -1019,6 +1096,11 @@ class TripService(TripEcosystem, GuideMixin):
                 if budget
                 else ""
             )
+            + (
+                f"Spending level the traveller chose: {STAY_WORDS[stay_level]}. Pick places and meals to match it.\n"
+                if stay_level in STAY_WORDS
+                else ""
+            )  # fmt: skip
             + f"Original request: {prompt}"
         )
         plan = await self._full_plan(plan_prompt, req.days)
@@ -1028,9 +1110,12 @@ class TripService(TripEcosystem, GuideMixin):
 
         near = {n: ((d["lat"], d["lng"]), d["name"]) for n, d in dest_for_day.items()}
         days = await self._locate(plan.days[: req.days], (city["lat"], city["lng"]), city["name"], near)
+        folded = stops.fold_nested(days, city["name"])  # "Anamudi Peak" is seen inside "Eravikulam National Park"
         found = sum(1 for d in days for a in d["activities"] if a.get("lat") is not None)
         total = sum(len(d["activities"]) for d in days)
-        yield step("map", f"{found}/{total} places located on the map")
+        yield step("map", f"{found}/{total} places located on the map"
+                   + (f" · {len(folded)} repeated or nested stop{'s' if len(folded) != 1 else ''} folded into one visit"
+                      if folded else ""))  # fmt: skip
 
         for i, d in enumerate(days):
             d["date"] = dates[i] if i < len(dates) else None
@@ -1049,9 +1134,10 @@ class TripService(TripEcosystem, GuideMixin):
             weather_at = None  # a forecast was fetched but none of it covers these dates
         trip = self.db.put(
             "trips",
-            {"request": req.model_dump(mode="json"), "prompt": prompt, "title": plan.title, "summary": plan.summary,
+            {"id": trip_id, "request": req.model_dump(mode="json"), "prompt": prompt, "title": plan.title, "summary": plan.summary,
              "tips": plan.tips, "city": city, "destinations": destinations, "days": days, "version": 1, "history": [],
-             "weather_updated_at": weather_at,
+             "weather_updated_at": weather_at, "folded": folded,
+             **({"stay_level": stay_level} if stay_level else {}),
              **self.new_trip_fields(owner, req, country=city.get("country"), travellers=travellers, budget=budget, currency=currency)},
         )  # fmt: skip
         yield {"event": "done", "trip": trip}
@@ -1086,7 +1172,12 @@ class TripService(TripEcosystem, GuideMixin):
                     hit = got
                     break
             found = (
-                {"lat": hit["lat"], "lng": hit["lng"], "label": hit.get("label")}
+                {
+                    "lat": hit["lat"],
+                    "lng": hit["lng"],
+                    "label": hit.get("label"),
+                    **({"bbox": hit["bbox"]} if hit.get("bbox") else {}),
+                }  # fmt: skip
                 if hit
                 else {"lat": None, "lng": None, "label": None}
             )
@@ -1159,6 +1250,8 @@ class TripService(TripEcosystem, GuideMixin):
                 changed, (city["lat"], city["lng"]), city["name"], {n: (near[n], names[n]) for n in near}
             )
         }
+        whole = [located.get(d["day"], d) for d in trip["days"]]  # changed days lose repeats of the days kept
+        stops.fold_nested(whole, city["name"], only_days=set(located))
         for d in trip["days"]:  # pinned stops survive a re-plan even if the model dropped them
             if d["day"] in located:
                 kept = {a["name"].strip().lower() for a in located[d["day"]]["activities"]}
@@ -1199,7 +1292,7 @@ class TripService(TripEcosystem, GuideMixin):
                 detail[dest["id"]] = {"daily": await self.tools.forecast(dest["lat"], dest["lng"], dest.get("timezone")),
                                       "hourly": {}, "current": None}  # fmt: skip
         fetched = _now_iso()
-        alerts, days = [], []
+        rain_alerts, days = [], []
         for d in trip["days"]:
             dest = destination_of(trip, d)
             info = detail.get(dest.get("id")) or next(iter(detail.values()))
@@ -1207,7 +1300,7 @@ class TripService(TripEcosystem, GuideMixin):
             hourly = info["hourly"].get(d.get("date") or "")
             outdoor = [a["name"] for a in d["activities"] if a["kind"] == "outdoor"]
             if w and (w.get("rain") or 0) >= RAINY and outdoor:
-                alerts.append({"day": d["day"], "rain": w["rain"], "outdoor": outdoor})
+                rain_alerts.append({"day": d["day"], "rain": w["rain"], "outdoor": outdoor})
             extra = {"hourly_rain": hourly, "best_window": trip_logic.driest_window(hourly),
                      "rain_spells": trip_logic.rain_spells(hourly)} if hourly else {}  # fmt: skip
             days.append({**d, "weather": w, **extra})
@@ -1216,7 +1309,7 @@ class TripService(TripEcosystem, GuideMixin):
         await self._enrich(enriched)
         updated = self.db.patch("trips", trip["id"], {"days": days, "weather_updated_at": fetched, "weather_now": now})
         self.hub.publish(trip["id"], {"event": "trip", "trip": updated})
-        return {"trip": updated, "alerts": alerts}
+        return {"trip": updated, "alerts": rain_alerts, "disruptions": alerts.disruptions(updated, dt.date.today())}
 
     # ── routes, wellbeing, nearby places and meals ────────────────────────
     async def _enrich(self, trip: dict[str, Any], *, retime: bool = False) -> None:
@@ -1307,6 +1400,32 @@ class TripService(TripEcosystem, GuideMixin):
             if d["day"] == day:
                 return d
         raise HTTPException(404, "Day not found.")
+
+    def disruptions(self, trip: dict[str, Any], today: dt.date) -> list[dict[str, Any]]:
+        return alerts.disruptions(trip, today)
+
+    async def apply_disruption_fix(self, trip: dict[str, Any], alert_id: str, today: dt.date) -> dict[str, Any]:
+        """Apply the fix the traveller confirmed, if it is still what the trip suggests (the plan may have changed
+        since the alert was shown)."""
+        alert = next((x for x in alerts.disruptions(trip, today) if x["id"] == alert_id), None)
+        fix = (alert or {}).get("fix") or {}
+        if fix.get("kind") == "swap":
+            d = self._day(trip, alert["day"])  # type: ignore[index]
+            for a in d["activities"]:
+                if a["id"] == fix["a"]:
+                    a["time"] = fix["a_time"]
+                elif a["id"] == fix["b"]:
+                    a["time"] = fix["b_time"]
+            d["activities"].sort(key=lambda x: travel.to_min(x.get("time", "09:00")))
+            await self._refresh_days(trip, [d])
+            return self._save_trip(trip, {"days": trip["days"]})
+        if fix.get("kind") == "retime" and fix.get("time"):
+            return await self.edit_activity(trip, fix["activity"], {"time": fix["time"]})
+        if fix.get("kind") == "optimise":
+            return (await self.optimise_day(trip, fix["day"]))["trip"]
+        if alert is None:
+            raise HTTPException(409, "That suggestion no longer applies. The trip changed since; here are the latest.")
+        raise HTTPException(422, "This one needs your choice: open the alternatives for that stop.")
 
     async def optimise_day(self, trip: dict[str, Any], day: int) -> dict[str, Any]:
         """Reorder a day's sights for the least travel (meals keep their slots), then re-time and re-check it."""

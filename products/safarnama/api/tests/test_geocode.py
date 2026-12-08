@@ -105,3 +105,50 @@ def test_places_nearby_use_the_english_name_when_the_map_has_one():
         _english({"name": "北京飯店", "name:en": "Beijing Hanten", "amenity": "restaurant"})["name"] == "Beijing Hanten"
     )
     assert _english({"name": "SUSHIYOKO"})["name"] == "SUSHIYOKO"  # no English name: kept as it is
+
+
+# Open-Meteo's real answer for "Singapore": the city (PPLC) and the country (PCLI, more people) share the name.
+SINGAPORE = {"results": [
+    {"name": "Singapore", "country": "Singapore", "feature_code": "PPLC", "population": 5638700, "latitude": 1.29, "longitude": 103.85, "timezone": "Asia/Singapore"},
+    {"name": "Singapore", "country": "Singapore", "feature_code": "PCLI", "population": 6111175, "latitude": 1.37, "longitude": 103.8, "timezone": "Asia/Singapore"},
+]}  # fmt: skip
+
+
+def test_a_city_state_is_the_city_not_the_country():
+    hit = asyncio.run(_tools(SINGAPORE, []).geocode_city("Singapore", "Singapore"))
+    assert hit["lat"] == 1.29 and "scope" not in hit
+    pakistan = {"results": [{"name": "Pakistan", "country": "Pakistan", "feature_code": "PCLI", "population": 2.4e8,
+                             "latitude": 30.0, "longitude": 70.0}]}  # fmt: skip
+    assert asyncio.run(_tools(pakistan, []).geocode_city("Pakistan", None))["scope"] == "country"  # still a country
+
+
+def test_a_place_search_that_did_not_answer_is_busy_not_missing():
+    import pytest
+
+    from safarnama.service import ProviderBusy
+
+    def down(req: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            503 if "open-meteo" in req.url.host else 200, json=[] if "nominatim" in req.url.host else {}
+        )
+
+    t = Tools()
+    t._client = httpx.AsyncClient(transport=httpx.MockTransport(down))
+    with pytest.raises(ProviderBusy):
+        asyncio.run(t.geocode_city("Kathmandu", "Nepal"))
+    assert asyncio.run(_tools({"results": []}, []).geocode_city("Atlantis", None)) is None  # both answered: not found
+
+
+def test_a_one_letter_country_is_dropped_and_a_two_letter_code_matches():
+    """gpt-oss-20b once wrote "country": "N" for Nepal, which filtered out every real Kathmandu."""
+    from safarnama.service import TripRequest, same_country
+
+    req = TripRequest.model_validate({"destination": "Kathmandu", "country": "N", "days": 4,
+                                      "legs": [{"destination": "Kathmandu", "country": "N", "days": 3},
+                                               {"destination": "Nagarkot", "country": "NP", "days": 1}]})  # fmt: skip
+    assert req.country is None and [leg.country for leg in req.stops()] == [None, "NP"]
+    assert same_country("NP", "Nepal", "NP") and not same_country("IN", "Nepal", "NP")
+    ktm = {"results": [{"name": "Kathmandu", "country": "Nepal", "country_code": "NP", "feature_code": "PPLC",
+                        "population": 1442271, "latitude": 27.70, "longitude": 85.32, "timezone": "Asia/Kathmandu"}]}  # fmt: skip
+    assert asyncio.run(_tools(ktm, []).geocode_city("Kathmandu", "NP"))["lat"] == 27.70
+    assert asyncio.run(_tools(ktm, []).geocode_city("Kathmandu", None))["lat"] == 27.70

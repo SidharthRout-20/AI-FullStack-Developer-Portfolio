@@ -26,12 +26,18 @@ export const ACCENT = 'from-amber-400 via-orange-500 to-rose-500'
 const NEXT_STEP = { understand: 'geocode', geocode: 'weather', weather: 'plan', plan: 'map', map: 'meals', meals: 'wellbeing' }
 const STEP_LABELS = ['Where', 'When', 'Who', 'Plan']
 // Spending levels to pick from, a person a day in rupees (the traveller chooses; these aren't prices).
+// `stay` is the stay level the guide's cost card uses, so "Comfortable" is costed with comfortable stays.
 const LEVELS = [
-  { id: 'easy', label: 'Easy on the wallet', perDay: 1500 },
-  { id: 'comfy', label: 'Comfortable', perDay: 3500 },
-  { id: 'treat', label: 'Treat yourselves', perDay: 8000 },
+  { id: 'easy', label: 'Easy on the wallet', perDay: 1500, stay: 'budget' },
+  { id: 'comfy', label: 'Comfortable', perDay: 3500, stay: 'mid' },
+  { id: 'treat', label: 'Treat yourselves', perDay: 8000, stay: 'premium' },
 ]
 const roundTo = (n, step) => Math.max(step, Math.round(n / step) * step)
+const levelTotal = (l, days, people) => roundTo(l.perDay * days * people, 1000)
+/** The spending level a budget number came from (the traveller tapped it), or null for a number typed by hand. */
+export function stayLevelFor(budget, days, people) {
+  return LEVELS.find((l) => levelTotal(l, days, people) === Number(budget))?.stay ?? null
+}
 
 /** Runs the AI planner and streams its steps; opens the trip when it's ready. Shared with the free-text planner.
  * When the site's shared free-tier capacity is busy, the server says how long to wait: the planner shows a countdown
@@ -194,10 +200,13 @@ export function QuickPlan() {
     } catch {
       /* not remembered */
     }
+    const travellers = PARTIES.find((p) => p.id === party)?.travellers
+    const stayLevel = currency === 'INR' && when ? stayLevelFor(budget, when.days, travellers ?? 2) : null
     void plan.run(composePrompt({ dest, when, party, interests, requests, note }), {
       party,
-      travellers: PARTIES.find((p) => p.id === party)?.travellers,
+      travellers,
       ...(Number(budget) > 0 ? { budget: Number(budget), currency } : {}),
+      ...(stayLevel ? { stay_level: stayLevel } : {}),
     }, addPacking)
   }
   const toggle = (list, set, id) => set(list.includes(id) ? list.filter((x) => x !== id) : [...list, id])
@@ -314,7 +323,7 @@ function BudgetStep({ budget, setBudget, currency, days, people, origin, setOrig
       {rupees && (
         <div className="mt-3 flex flex-wrap gap-2.5" role="group" aria-label="Or pick a level">
           {LEVELS.map((l, i) => {
-            const total = roundTo(l.perDay * days * people, 1000)
+            const total = levelTotal(l, days, people)
             const on = Number(budget) === total
             return (
               <button key={l.id} type="button" aria-pressed={on} onClick={() => setBudget(String(total))}

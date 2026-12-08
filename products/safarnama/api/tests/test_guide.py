@@ -436,3 +436,16 @@ def test_the_country_note_shows_even_when_the_model_forgets_to_say_it(settings):
     from safarnama.service import _mentions
 
     assert _mentions("3 days in Goa, India", "Goa") and not _mentions("3 days in Goa", "Go")
+
+
+def test_a_map_search_that_did_not_answer_asks_to_retry_instead_of_saying_the_place_is_missing(settings):
+    from safarnama.service import ProviderBusy
+
+    class DownTools(PakistanTools):
+        async def geocode_city(self, name, country, region=None):
+            raise ProviderBusy("the place search didn't answer")
+
+    app = create_app(settings, llm_factory=lambda _: CountryLLM(), tools=DownTools())
+    with TestClient(app) as c:
+        text, _ = _plan(c, owner(c), "3 days in Lahore, from 2030-05-01, for a couple")
+        assert "event: error" in text and "try again in a minute" in text and "Couldn't find" not in text
