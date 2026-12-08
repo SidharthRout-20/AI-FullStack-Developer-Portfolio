@@ -30,6 +30,7 @@ import { Handoff, LabelChips } from './parts'
 import { setAwayTrip } from './away'
 import { AwayCheck } from './AwayCheck'
 import { AccountBar } from './AccountBar'
+import { Disruptions } from './Disruptions'
 import { fmtMin, NearbyPanel } from './Travel'
 import { cardColour, usePersonal, usePersonalLook } from './skin'
 import { PaletteButton } from './PaletteButton'
@@ -482,6 +483,7 @@ function TripScreen({ trip, api, personal, offline, error, setError, note, setNo
           This is a real plan Safarnaama made for “{trip.example?.prompt}”, saved so you can look around without waiting. Costs are typical prices, not quotes. <button type="button" className="font-semibold text-white underline-offset-2 hover:underline" onClick={() => void copy()}>Plan your own →</button>
         </p>
       )}
+      {!example && trip.phase !== 'past' && <Disruptions trip={trip} api={api} owner={owner} keep={keep} setNote={setNote} />}
       {owner && trip.phase === 'past' && <Summary trip={trip} api={api} />}
       <TripGlance trip={trip} api={api} owner={owner} goTab={() => toBookings()} nudge={false} />
       <Guidebook trip={trip} api={api} owner={owner} member={member} keep={keep} setNote={setNote}

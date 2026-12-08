@@ -106,7 +106,8 @@ def create_app(
         app.state.trips = app.state.suite.trips  # Safarnaama's API reads its service from here
         app.state.trips.live = LiteAPI.from_settings(settings)  # live hotel prices, when LITEAPI_KEY is set
         if settings.environment != "test":
-            app.state.trips.capacity = Capacity(app.state.trips.db)  # plans counted across every server copy
+            # plans counted across every server copy; the paid model (when on) isn't held to the free tier's minute
+            app.state.trips.capacity = Capacity(app.state.trips.db, relaxed=lambda: control.paid_ready("safarnaama"))
         app.state.efi = efi_factory(settings)
         scheduler = asyncio.create_task(app.state.suite.flows.scheduler()) if jobs else None
         logger.info("Ready - %d chunks indexed, LLM provider=%s", rag.store.count(), settings.llm_provider)

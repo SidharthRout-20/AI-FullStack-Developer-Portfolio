@@ -38,7 +38,7 @@ export function ProductShell({
       <div className="flex min-h-full flex-col" data-product={product}>
         {product && <div aria-hidden className="pa-fx" />}
         <header className="ui-shell-header sticky top-0 z-30 border-b border-white/[0.06] bg-ink-950/70 backdrop-blur-xl">
-          <div className="mx-auto flex h-14 max-w-7xl items-center gap-3 px-4">
+          <div className="mx-auto flex h-14 max-w-7xl items-center gap-2 px-3 sm:gap-3 sm:px-4">
             {home && (
               <Link
                 to={home.to}
@@ -52,11 +52,12 @@ export function ProductShell({
             <span className="ui-brand grid size-8 place-items-center rounded-lg bg-white/[0.08] text-white ring-1 ring-white/10">
               <Icon className="size-4" />
             </span>
-            <div className="min-w-0 leading-tight">
-              <p className="ui-shell-name truncate text-[15px] font-semibold tracking-tight text-white">{name}</p>
+            {/* The name never truncates (it is the product's identity); the controls on the right give way first. */}
+            <div className="min-w-0 shrink-0 leading-tight">
+              <p className="ui-shell-name whitespace-nowrap text-[15px] font-semibold tracking-tight text-white">{name}</p>
               <p className="hidden truncate text-[11px] text-ink-400 sm:block">{tagline}</p>
             </div>
-            <div className="ml-auto flex shrink-0 items-center gap-1.5 sm:gap-2">
+            <div className="ml-auto flex min-w-0 items-center gap-1 sm:gap-2">
               {right}
               {Controls && <Controls />}
             </div>

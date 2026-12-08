@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import datetime as dt
+import json
 
 import pytest
 
@@ -78,5 +79,34 @@ def test_the_traffic_endpoint_is_public_and_holds_no_content(client):
                                      "latency_ms": 900})  # fmt: skip
     body = client.get("/api/evals/traffic?days=7").json()
     assert body["days"] == 7 and body["total"]["calls"] == 1 and body["products"][0]["name"] == "CodeLens"
-    assert set(body["recent"][0]) == {"at", "product", "task", "model", "outcome", "error", "fallback", "latency_ms"}
+    assert set(body["recent"][0]) == {
+        "at",
+        "product",
+        "task",
+        "model",
+        "provider",
+        "outcome",
+        "error",
+        "fallback",
+        "latency_ms",
+        "usd",
+    }  # never the trip, the prompt or the answer
     assert client.get("/api/evals/traffic?days=400").status_code == 422
+
+
+def test_cost_per_trip_adds_up_every_call_for_one_trip(client):
+    """understand + plan + guide for one trip, priced at list price; the trip's id never leaves the server."""
+    t = client.app.state.traffic
+    now = dt.datetime.now(dt.UTC).isoformat(timespec="seconds")
+    for feature, model, i, o in (("understand", "openai/gpt-oss-20b", 600, 150), ("plan", "openai/gpt-oss-120b", 900, 1300),
+                                 ("guide", "claude-haiku-5-5", 2500, 1800)):  # fmt: skip
+        t.record({"at": now, "product": "tripweaver", "feature": feature, "model": model, "outcome": "ok",
+                  "latency_ms": 1000, "input_tokens": i, "output_tokens": o, "trip": "trip123abc"})  # fmt: skip
+    t.record({"at": now, "product": "tripweaver", "feature": "companion", "model": "claude-haiku-5-5", "outcome": "ok",
+              "latency_ms": 500, "input_tokens": 100, "output_tokens": 100, "trip": "no-plan-in-window"})  # fmt: skip
+    body = client.get("/api/evals/traffic?days=7").json()
+    cost = body["per_trip"]
+    want = (600 * 0.17 + 150 * 0.36 + 900 * 0.33 + 1300 * 0.71 + 2500 * 0.10 + 1800 * 0.50) / 1e6
+    assert cost["trips"] == 1 and cost["usd_mean"] == pytest.approx(want, abs=1e-5)
+    assert cost["providers"] == {"groq": 2, "anthropic": 1}
+    assert "trip123abc" not in json.dumps(body)

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from typing import Any
 
 _STAY_WORDS = (
     r"(?:hotel|homestay|home ?stay|resort|guest ?house|stay|room|accommodation|villa|lodge|airbnb|houseboat|board)"
@@ -17,6 +18,9 @@ _STAY_WORDS = (
 # meals and breaks at wherever the traveller is staying ("Breakfast at Hotel"), not at a named one
 _MEAL_AT_STAY = re.compile(
     rf"^(?:\w+\s+){{0,2}}(?:breakfast|brunch|lunch|dinner|tea|coffee|meal|supper)\b(.*)\b{_STAY_WORDS}\b", re.I
+)
+_OWN_STAY_PLACE = re.compile(
+    rf"\b(?:your |the )?{_STAY_WORDS}['’]s\s+(?:restaurant|rooftop|caf[eé]|bar|pool|garden)", re.I
 )
 _STAY_RE = re.compile(rf"\b{_STAY_WORDS}\b", re.I)
 _PLACELESS = re.compile(
@@ -64,7 +68,15 @@ def placeless(name: str) -> bool:
     meal = _MEAL_AT_STAY.search(plain)
     if meal and not _named(_STAY_RE.sub("", meal.group(0)).split()[1:]):
         return True  # "Breakfast at Hotel" (but "Lunch at Sundarijal Guesthouse" is a place)
+    if _OWN_STAY_PLACE.search(plain):
+        return True  # "Dinner at Hotel's Restaurant": wherever they are staying
     return bool(_PLACELESS.search(plain)) or generic(plain)
+
+
+def bare_name(name: str) -> str:
+    """A stop's place name without what the traveller does there: "Visit Blossom Park (boating)" → "Blossom Park"."""
+    core = core_name(name)
+    return _LEADING_VERB.sub("", core).strip() or core
 
 
 def _named(words: list[str]) -> bool:
@@ -138,4 +150,145 @@ def place_queries(name: str, place_query: str | None, city: str) -> list[str]:
         q = (q or "").strip()
         if len(q) >= 4 and q.lower() not in (x.lower() for x in out):
             out.append(q)
+    return out
+
+
+# ── Nested and duplicate stops ───────────────────────────────────────────────
+# A stop inside another stop's area ("Anamudi Peak" inside "Eravikulam National Park") is one visit, not two: the
+# traveller can't do the park in the morning and its peak as a separate trip in the afternoon. Areas are the kinds of
+# place you spend a visit inside; what sits in them is what you see while you're there.
+_AREA = re.compile(
+    r"\b(?:national park|wildlife sanctuary|bird sanctuary|sanctuary|nature reserve|tiger reserve|biosphere reserve|"
+    r"reserve forest|botanical gardens?|fort(?: complex)?|palace(?: complex)?|temple complex|heritage village|"
+    r"zoo(?:logical park)?|campus)\b",
+    re.I,
+)
+# What you see inside a park while visiting it. The map's outline of an area is only a box, and a park's box can
+# hold the whole town next to it, so a box (or nearness) alone never folds a museum or a café into a park.
+_FEATURE = re.compile(
+    r"\b(?:peak|summit|view ?point|viewpoint|falls|waterfalls?|trail|meadows?|grasslands?|ridge|top|safari|"
+    r"zone|lake|pond|cave|caves|gorge|valley|point)\b",
+    re.I,
+)
+_NEAR_SAME_M = 120  # two pins this close with the same name are the same place
+_INSIDE_KM = 1.5  # with no outline from the map: a feature this close to a park's pin, same day, is part of the visit
+
+
+def _km(a: dict[str, Any], b: dict[str, Any]) -> float:
+    from math import asin, cos, radians, sin, sqrt
+
+    la1, lo1, la2, lo2 = map(radians, (a["lat"], a["lng"], b["lat"], b["lng"]))
+    h = sin((la2 - la1) / 2) ** 2 + cos(la1) * cos(la2) * sin((lo2 - lo1) / 2) ** 2
+    return 2 * 6371 * asin(sqrt(h))
+
+
+def _pinned(a: dict[str, Any]) -> bool:
+    return a.get("lat") is not None and a.get("lng") is not None
+
+
+def _in_box(a: dict[str, Any], box: list[float] | None) -> bool:
+    """box = [south, west, north, east] (the map's outline of an area, when it has one)."""
+    if not box or len(box) != 4 or not _pinned(a):
+        return False
+    s, w, n, e = box
+    return s <= a["lat"] <= n and w <= a["lng"] <= e
+
+
+def _key_words(name: str, town: str) -> set[str]:
+    skip = _KIND_WORDS | _DOING_WORDS | _PLACE_TYPES | set(_words(town)) | {"wildlife", "complex", "heritage"}
+    return {w for w in _words(core_name(name)) if w not in skip and len(w) >= 3}
+
+
+def inside(inner: dict[str, Any], area: dict[str, Any], town: str = "", *, same_day: bool = True) -> bool:
+    """Whether `inner` is seen while visiting `area`: the area is a park, fort, palace…, and the inner stop names it
+    ("Anamudi Peak, Eravikulam National Park"), or is a natural feature (a peak, falls, a viewpoint) inside the map's
+    outline of it (same day) or, with no outline, right by it (same day). Never two areas side by side, never a stop
+    with itself."""
+    if inner is area or not _AREA.search(core_name(area.get("name", ""))):
+        return False
+    if _AREA.search(core_name(inner.get("name", ""))) and not same_place(area.get("name", ""), inner.get("name", "")):
+        if not _in_box(inner, area.get("bbox")):
+            return False  # "Amber Fort" and "Jaigarh Fort" are two visits, even though they're neighbours
+    words = _key_words(area.get("name", ""), town)
+    mentions = bool(words) and words <= set(_words(f"{inner.get('name', '')} {inner.get('place_query') or ''}"))
+    if mentions and not same_place(inner.get("name", ""), area.get("name", "")):
+        return True
+    if not _FEATURE.search(core_name(inner.get("name", ""))) or inner.get("kind") in ("indoor", "food"):
+        return False
+    if not same_day:
+        return False  # a box is coarse: on another day only the stop's own words ("…, Eravikulam National Park") count
+    if _in_box(inner, area.get("bbox")):
+        return True
+    return _pinned(inner) and _pinned(area) and not area.get("bbox") and _km(inner, area) <= _INSIDE_KM
+
+
+def duplicate(a: dict[str, Any], b: dict[str, Any]) -> bool:
+    """The same place twice: the same name both ways, or two pins a few steps apart that the map calls the same."""
+    if a is b or placeless(a.get("name", "")) or placeless(b.get("name", "")):
+        return False
+    na, nb = core_name(a.get("name", "")), core_name(b.get("name", ""))
+    if same_place(na, nb) and same_place(nb, na):
+        return True
+    close = _pinned(a) and _pinned(b) and _km(a, b) * 1000 <= _NEAR_SAME_M
+    return bool(close and a.get("label") and a.get("label") == b.get("label"))
+
+
+def fold_nested(days: list[dict[str, Any]], town: str = "", only_days: set[int] | None = None) -> list[dict[str, str]]:
+    """Fold each stop that is a duplicate of, or inside, another stop of the trip into that stop, in place: it leaves
+    its day and the stop it belongs to says what it includes. Kept as they are: stops the traveller pinned (they asked
+    for them), meals and moments, and a stop whose day would be left with nothing to see. Returns what was folded."""
+    folded: list[dict[str, str]] = []
+    stops = [(d, a) for d in days for a in d.get("activities", []) if a.get("kind") != "transit"
+             and not a.get("placeless") and not placeless(a.get("name", ""))]  # fmt: skip
+    gone: set[int] = set()
+    for i, (day, inner) in enumerate(stops):
+        if inner.get("pinned") or inner.get("added") or inner.get("kind") == "food" or id(inner) in gone:
+            continue
+        if only_days is not None and day.get("day") not in only_days:
+            continue
+        for j, (host_day, host) in enumerate(stops):
+            if host is inner or id(host) in gone:
+                continue
+            same_day = host_day is day
+            dup = j < i and duplicate(host, inner)
+            if not (dup or inside(inner, host, town, same_day=same_day)):
+                continue
+            left = [a for a in day["activities"] if a is not inner and not a.get("placeless")
+                    and not placeless(a.get("name", "")) and a.get("kind") != "transit"]  # fmt: skip
+            if not same_day and not left:
+                break  # the only thing that day: keep it rather than empty the day
+            day["activities"] = [a for a in day["activities"] if a is not inner]
+            gone.add(id(inner))
+            if not dup:
+                host["includes"] = [*host.get("includes", []), inner["name"]][:6]
+                note = (host.get("note") or "").strip()
+                extra = f"Includes {inner['name']}."
+                host["note"] = f"{note} {extra}".strip() if extra not in note else note
+            folded.append({"kind": "duplicate" if dup else "inside", "stop": inner["name"], "into": host["name"],
+                           "day": str(day.get("day"))})  # fmt: skip
+            break
+    return folded
+
+
+def nested_pairs(days: list[dict[str, Any]], town: str = "") -> list[tuple[str, str, str]]:
+    """For evaluation: every (kind, stop, other) pair still in a plan that fold_nested would have folded. The same
+    exemptions apply: a meal, or a stop the traveller pinned or added, is never counted as the one to fold (two
+    lunches at one restaurant, or lunch at a café inside a palace's grounds, are meals, not a sight seen twice)."""
+    stops = [(d, a) for d in days for a in d.get("activities", []) if a.get("kind") != "transit"
+             and not a.get("placeless") and not placeless(a.get("name", ""))]  # fmt: skip
+
+    def foldable(x: dict[str, Any]) -> bool:
+        return not (x.get("pinned") or x.get("added") or x.get("kind") == "food")
+
+    out = []
+    for i, (d1, a) in enumerate(stops):
+        for d2, b in stops[i + 1 :]:
+            if duplicate(a, b):
+                if foldable(b):
+                    out.append(("duplicate", b["name"], a["name"]))
+            elif inside(b, a, town, same_day=d1 is d2):
+                if foldable(b):
+                    out.append(("inside", b["name"], a["name"]))
+            elif inside(a, b, town, same_day=d1 is d2) and foldable(a):
+                out.append(("inside", a["name"], b["name"]))
     return out

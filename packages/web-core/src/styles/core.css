@@ -186,3 +186,23 @@ html.theme-fade, html.theme-fade * {
   outline-offset: 2px;
   border-radius: 6px;
 }
+
+/* Touch screens (phones, tablets). Deliberately outside any layer, so it wins over size utilities like text-[13px]
+   (an input meant to be bigger says so with !important, e.g. the 28px budget box):
+   - text fields at 16px or more: iOS Safari zooms the page into any field smaller than that;
+   - every button, tab and disclosure at least 24 x 24 CSS px (WCAG 2.2 AA, 2.5.8 target size). Links inside a
+     sentence are exempt by the same rule and keep the line's height. */
+@media (pointer: coarse) {
+  input:not([type='checkbox'], [type='radio'], [type='range'], [type='color'], [type='file']),
+  select,
+  textarea {
+    font-size: 16px;
+  }
+  button,
+  [role='button'],
+  [role='tab'],
+  summary {
+    min-width: 24px;
+    min-height: 24px;
+  }
+}

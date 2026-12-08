@@ -28,6 +28,8 @@ root. What is stored where, who can see it and how the network is protected is i
   - [3.11 Safarnaama's travel guide and what a trip will cost](#311-safarnaamas-travel-guide-and-what-a-trip-will-cost)
   - [3.12 Live hotel prices and booking (LiteAPI)](#312-live-hotel-prices-and-booking-liteapi)
   - [3.13 Live traffic: every model call, kept](#313-live-traffic-every-model-call-kept)
+  - [3.14 Ready for a crowd: shared AI capacity and example trips](#314-ready-for-a-crowd-shared-ai-capacity-and-example-trips)
+  - [3.15 Safarnaama live: paid model, plan quality, heads-up alerts](#315-safarnaama-live-paid-model-plan-quality-heads-up-alerts)
 - [4. Running and testing it](#4-running-and-testing-it)
 - [5. What's next for Tara](#5-whats-next-for-tara)
 
@@ -698,9 +700,12 @@ Phase 1: live prices in Safarnaama, booking on Nuitee's whitelabel site.
   (`appcore.llm.set_call_sink`, set at startup): success, empty answer, free tier refused, provider error, stream cut
   off. Calls to the paid provider are reported the same way by the switch (`report_call`). A sink error is swallowed:
   the log never breaks a request.
-- **What a row holds:** time, product and feature (`keeper.chat` → Tara), model, outcome, error kind, whether it fell
-  back, attempts, latency, tokens (estimated when the provider didn't report them), complexity. Never the prompt, the
-  answer, or who asked. One insert per call (`DocStore.append`, no read-back), in the `evals` store (`calls`
+- **What a row holds:** time, product and feature (`keeper.chat` → Tara), provider, model, outcome, error kind, whether
+  it fell back, attempts, latency, tokens (estimated when the provider didn't report them), complexity, and the list-price
+  cost in USD (`appcore/llm/prices.py`; free-tier calls are priced as if paid, so the number says what the traffic would
+  cost). Safarnaama's calls also carry the trip they belonged to (`appcore.llm.router.CALL_TAGS`, set when a plan starts
+  or a request names a trip), so the summary can add up the **cost per trip**; the trip id is never in the public rows.
+  Never the prompt, the answer, or who asked. One insert per call (`DocStore.append`, no read-back), in the `evals` store (`calls`
   collection): Postgres in production.
 - **Evals kept apart.** Calls made inside an eval run are tagged `source="eval"` (a context variable set next to
   `FREE_ONLY`), so labelled-set runs never inflate live numbers.
@@ -712,8 +717,8 @@ Phase 1: live prices in Safarnaama, booking on Nuitee's whitelabel site.
 
 ### 3.14 Ready for a crowd: shared AI capacity and example trips
 
-The whole site runs on Groq's free tier: about 8,000 tokens a minute and 200,000 a day per model. One trip (understand
-~0.4k + plan ~2.3k + guide ~3.8k tokens, measured from the live call log in 3.13) is about 6.5k tokens, so a burst of
+By default the site runs on Groq's free tier: about 8,000 tokens a minute and 200,000 a day per model (the router reads
+the real limits from Groq's response headers). One trip is about 7k tokens (measured on the 30 evaluation trips, 3.15), so a burst of
 visitors (a LinkedIn post) would otherwise start plans that the provider refuses halfway.
 
 - **Shared capacity** (`products/safarnama/api/src/safarnama/capacity.py`). Before any model call, `POST /plan` and a
@@ -745,6 +750,31 @@ visitors (a LinkedIn post) would otherwise start plans that the provider refuses
   Alleppey" and "Lunch on board" (a houseboat) are part of the day, not places to look up (`stops.placeless`).
 
 ---
+
+- **On a paid model** the limits rise to 30 plans and 30 guides a minute (`Capacity.relaxed`, true while the control
+  room serves Safarnaama from a paid provider within budget); on a paid Groq plan the owner sets
+  `SAFARNAAMA_PLANS_PER_MINUTE` / `SAFARNAAMA_GUIDES_PER_MINUTE`. The per-person daily limit always holds, and the busy
+  message only mentions a free tier when it is one.
+
+### 3.15 Safarnaama live: paid model, plan quality, heads-up alerts
+
+The full record, with the measured numbers and the owner's manual steps, is
+[SAFARNAAMA_LAUNCH.md](SAFARNAAMA_LAUNCH.md).
+
+- **Paid model.** `safarnaama` is in the control room's `paid_for` list by default: its tasks run on Claude Haiku 5.5
+  (effort low) when an Anthropic key is set and the monthly budget (USD 15 by default) has room, and on Groq otherwise.
+  Receipt reading stays on Groq's vision model. Spend is kept per task as well as in total.
+- **Plan quality** (`products/safarnama/api/src/safarnama/evals/`). 30 golden trip requests; the owner's command runs
+  them against a provider and records the run; CI only scores recorded runs. The Quality page shows them as
+  `safarnaama.plans`, one column per provider.
+- **Repeated and nested stops** (`stops.fold_nested`). A stop inside an area already planned the same day (a viewpoint
+  inside a national park), or the same place twice, is folded into one visit with "Includes …" in its note. Pinned
+  stops, meals and a day's only stop are never folded.
+- **Heads-up alerts** (`alerts.py`, `GET /api/trips/{id}/disruptions`, `POST …/disruptions/{alert}/apply`). For the
+  days ahead: rain (60% or more) or heat (feels like 35 °C or more, 11:00 to 16:00) at an outdoor stop, a stop closed
+  at its planned time, a leg that can't be made in the time between stops. Each alert offers a fix (swap with an indoor
+  stop, move the time, reorder the day; when nothing fits, indoor alternatives to choose from); the server checks the
+  alert still holds before applying it, and only the trip owner can apply one.
 
 ## 4. Running and testing it
 

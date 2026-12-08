@@ -15,6 +15,7 @@ verified registry can be selected, and if none can serve the request the caller 
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import logging
 import time
 import uuid
@@ -106,6 +107,16 @@ class RouterResult:
 _SINK: Callable[[dict[str, Any]], None] | None = None
 
 
+# Tags added to every call logged in this context, e.g. {"trip": "ab12cd34ef56"}: a product sets it while it works on
+# one thing for someone, so the call log can add up the cost of that thing (Safarnaama's cost per trip). Ids only.
+CALL_TAGS: contextvars.ContextVar[dict[str, str] | None] = contextvars.ContextVar("call_tags", default=None)
+
+
+def _tagged(record: dict[str, Any]) -> dict[str, Any]:
+    tags = CALL_TAGS.get()
+    return {**record, **tags} if tags else record
+
+
 def set_call_sink(sink: Callable[[dict[str, Any]], None] | None) -> None:
     """Every router reports each finished model call here: product, feature, model, latency, tokens and how it ended.
     Never the prompt or the answer. The sink must be quick and must not raise (errors are swallowed)."""
@@ -118,7 +129,7 @@ def report_call(record: dict[str, Any]) -> None:
     if _SINK is None:
         return
     try:
-        _SINK(record)
+        _SINK(_tagged(record))
     except Exception:  # noqa: BLE001
         logger.info("LLM router: call log write failed")
 
@@ -380,7 +391,7 @@ class LLMRouter:
         if _SINK is None:
             return
         try:
-            _SINK(call_record(d))
+            _SINK(_tagged(call_record(d)))
         except Exception:  # noqa: BLE001 - the call log must never break a model call
             logger.info("LLM router: call log write failed")
 

@@ -69,7 +69,7 @@ def test_changes_apply_and_are_audited(owned):
     )
     assert r.status_code == 200
     changed = {c["setting"]: (c["from"], c["to"]) for c in r.json()["changed"]}
-    assert changed["ai.provider"] == ("groq", "anthropic") and changed["ai.monthly_budget_usd"] == (0.0, 5.0)
+    assert changed["ai.provider"] == ("groq", "anthropic") and changed["ai.monthly_budget_usd"] == (15.0, 5.0)
     audit = owned.get("/api/control", headers=KEY).json()["audit"]
     assert audit[0]["changes"] and audit[0]["at"]
 
@@ -165,3 +165,47 @@ def test_taras_switches_apply_per_request(owned):
     assert (
         owned.post("/api/tara/edits/plan", json={"request": "make the button bigger"}, headers=KEY).status_code == 503
     )
+
+
+def test_safarnaama_uses_haiku_by_default_with_a_15_dollar_cap_and_spend_per_task(settings):
+    """Switched to the paid provider with the defaults: Safarnaama's text tasks go to Claude Haiku 5.5 at low effort,
+    within $15 a month; spend is kept per task; receipts (photos) never come here; past the cap, the free tier."""
+    _Claude.calls, _Claude.fail = 0, False
+    defaults = ControlConfig.model_validate(_cfg(provider="anthropic"))
+    assert defaults.ai.claude_model == "claude-haiku-5-5" and defaults.ai.claude_effort == "low"
+    assert defaults.ai.monthly_budget_usd == 15 and "safarnaama" in defaults.ai.paid_for
+    s = settings.model_copy(update={"anthropic_api_key": SecretStr("sk-test-not-real")})
+    control, free, llm = _switch(s, defaults)
+    ask = lambda task: asyncio.run(llm.for_task(task).complete("s", [{"role": "user", "content": "hi"}]))  # noqa: E731
+    for task in ("tripweaver.understand", "tripweaver.plan", "tripweaver.guide", "tripweaver.companion"):
+        assert ask(task) == "paid:claude-haiku-5-5"
+    tasks = control.spend()["tasks"]
+    # 1M input + 100k output on Haiku 5.5 = $0.10 + $0.05 per call (the stub reports big numbers on purpose)
+    assert tasks["tripweaver.plan"]["usd"] == pytest.approx(0.15) and tasks["tripweaver.plan"]["calls"] == 1
+    assert set(tasks) == {"tripweaver.understand", "tripweaver.plan", "tripweaver.guide", "tripweaver.companion"}
+    assert control.paid_ready("safarnaama") and not control.paid_ready("codelens")
+    control.record(usd=15.0)  # the month's budget used up
+    assert ask("tripweaver.plan") == "free" and not control.paid_ready("safarnaama")
+
+
+def test_the_receipt_reader_stays_on_groq_behind_the_switch(settings, tmp_path):
+    """Receipt photos go to the Groq router even when the control room's switch wraps it (and the paid model is on):
+    the switch carries text only. Before this, the wrapped router made the live site answer 503."""
+    from appcore.docstore import DocStore
+    from appcore.llm import RoutedLLM
+    from safarnama.service import TripService
+
+    seen = []
+
+    class Router:
+        async def execute_request(self, req):
+            seen.append(req.task)
+            return SimpleNamespace(text='{"amount": 120, "currency": "INR", "merchant": "Chai Point"}', model="qwen")
+
+    s = settings.model_copy(update={"anthropic_api_key": SecretStr("sk-test-not-real")})
+    control = Control(s)
+    control.save(ControlConfig.model_validate(_cfg(provider="anthropic")))
+    switch = SwitchableLLM(RoutedLLM(Router(), "app.unspecified"), control, s, claude_factory=_Claude)
+    svc = TripService(DocStore(tmp_path / "trips.sqlite3", None), lambda: switch)
+    out = asyncio.run(svc.scan_receipt(b"fake-jpeg", "image/jpeg"))
+    assert seen == ["tripweaver.receipt"] and out["draft"]["amount"] == 120 and out["model"] == "qwen"

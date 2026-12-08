@@ -198,9 +198,14 @@ class TripEcosystem:
         return updated  # type: ignore[return-value]
 
     async def _geocode_destinations(self, items: list[dict[str, Any]], first_day: int = 1) -> list[dict[str, Any]]:
+        from safarnama.service import MAP_BUSY, ProviderBusy  # here: service imports this module
+
         out = []
         for it in items:
-            place = await self.tools.geocode_city(it["name"], it.get("country"), region=it.get("region"))
+            try:
+                place = await self.tools.geocode_city(it["name"], it.get("country"), region=it.get("region"))
+            except ProviderBusy as e:
+                raise HTTPException(503, MAP_BUSY) from e
             if place is None:
                 raise HTTPException(422, f"Couldn't find “{it['name']}” on the map.")
             n = int(it.get("days", 1))
@@ -601,6 +606,9 @@ class TripEcosystem:
         reader = getattr(self, "receipt_reader", None)  # injectable for tests
         if reader is None:
             llm = self.get_llm()
+            # The portfolio's control room wraps the Groq router in its paid/free switch, which carries text only:
+            # photos always go to the router underneath.
+            llm = getattr(llm, "base", llm)
             if not isinstance(llm, RoutedLLM):
                 raise HTTPException(503, "Reading receipts needs the Groq provider (a vision-capable model).")
             reader = llm.router.execute_request

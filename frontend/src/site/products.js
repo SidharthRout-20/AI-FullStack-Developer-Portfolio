@@ -40,6 +40,7 @@ export const MODULE_STATUSES = {
 }
 
 const VERIFIED = '2026-11-14'
+const SAFARNAAMA_VERIFIED = '2026-12-08' // deployed health (Postgres ok), sign-in on, plan evaluation recorded
 
 const REGISTRY = [
   // ── Entries in registry order; PORTFOLIO below sorts the four featured ones by priority ──
@@ -193,14 +194,14 @@ const REGISTRY = [
     fullName: 'Safarnaama: your complete travel companion',
     visibility: 'portfolio',
     priority: 1,
-    status: 'beta',
-    lastVerified: VERIFIED,
+    status: 'live',
+    lastVerified: SAFARNAAMA_VERIFIED,
     statusNote:
-      'Implemented end to end and covered by automated tests: trips with several destinations, an editable itinerary with ' +
-      'evidence-backed labels, discovery across food, shopping, experiences and services, saved places, bookings, budget ' +
-      'and expenses, documents and checklists, and a travel companion routed through the central Groq router. Not live yet: ' +
-      'the deployed backend still has no Postgres (trips would not persist there), the app has not been browser-verified, ' +
-      'identity is per browser (no accounts), and ordering, booking, ratings and live transit need commercial providers.',
+      'Live: trips are saved in Postgres, you can sign in to keep them across devices, and plan quality is measured on 30 ' +
+      'recorded test trips (Quality page). Planning runs on Groq’s free tier by default and can switch to Claude Haiku within ' +
+      'a monthly budget, falling back to Groq when it runs out; when many people plan at once you get a short countdown ' +
+      'instead of a failed plan. Not included: ordering, table or ticket booking, ratings and public-transport timetables, ' +
+      'which need commercial providers; Safarnaama hands off to the provider instead.',
     tagline: 'One intelligent platform to plan, discover, experience, manage and remember every journey.',
     description:
       'Safarnaama owns the journey from planning to returning home. The itinerary is the organising object: food, shopping, ' +
@@ -213,7 +214,7 @@ const REGISTRY = [
     tags: ['Itinerary-centred', 'Contextual discovery', 'Travel companion'],
     app: { label: 'Open Safarnaama', route: '/safarnaama', kind: 'product' },
     modules: [
-      { id: 'planning', title: 'Trip planning & management', status: 'available', text: 'AI planner (free text, several cities) or manual trips with up to 5 destinations and 14 days, dates, party, travellers, budget, interests and pace; edit, archive, upcoming/active/past grouping; share link for collaborators (view, vote, shared expenses). Identity is per browser: no accounts yet.' },
+      { id: 'planning', title: 'Trip planning & management', status: 'available', text: 'AI planner (free text, several cities) or manual trips with up to 5 destinations and 14 days, dates, party, travellers, budget, interests and pace; edit, archive, upcoming/active/past grouping; share link for collaborators (view, vote, shared expenses). Optional sign-in keeps your trips across devices; without it, trips belong to this browser.' },
       { id: 'itinerary', title: 'Intelligent itinerary engine', status: 'available', text: 'Day-wise morning/afternoon/evening plan with durations, route legs and travel times, best visiting order, edit/move/remove/reorder, pins kept on re-plan, regeneration of selected days, schedule checks (overlaps, closed at visit time) and evidence-backed labels: Must visit, Time sensitive, Weather dependent, Reservation recommended, Near your route, Traveller favourite; Local favourite and Hidden gem only as your own tags (no rating data exists).' },
       { id: 'discovery', title: 'Local discovery', status: 'available', text: 'Ten OpenStreetMap categories around a destination, a stop or your location (with permission): food, sights, experiences, shopping, nature, indoor, family, nightlife, transport, services; filters, saved places, add to the itinerary, map pins. No ratings or prices: free map data has none.' },
       { id: 'food', title: 'Food discovery & ordering', status: 'partial', text: 'Restaurants, cafés, street food and markets with cuisine, vegetarian, vegan and open-at-visit filters, meal slotting near your route, and menu/booking/phone hand-offs taken from the venue data. Ordering, delivery and table booking need commercial provider integrations: Safarnaama hands off and never simulates an order.' },
@@ -228,21 +229,22 @@ const REGISTRY = [
       { id: 'post-trip', title: 'Post-trip experience', status: 'available', text: 'Trip summary (days, stops, distance, spend against budget, favourites, saved places), archive and travel history, and AI-suggested future destinations.' },
     ],
     roadmap: [
-      { stage: 'Stage 1', title: 'Core travel foundation', text: 'Done: trip ownership (per browser), editable day-wise itinerary, saved places, map and weather, budget, local discovery. Remaining: real accounts.' },
+      { stage: 'Stage 1', title: 'Core travel foundation', text: 'Done: accounts (optional sign-in) and per-browser trips, editable day-wise itinerary, saved places, map and weather, budget, local discovery.' },
       { stage: 'Stage 2', title: 'Contextual discovery', text: 'Done: food, attractions, souvenirs and services near the next stop or your location, with weather-, itinerary- and route-aware labels whose evidence is shown.' },
-      { stage: 'Stage 3', title: 'Travel operations', text: 'Done: bookings, transport and airport information, documents, expenses and group splitting. Remaining: public-transport timetables.' },
+      { stage: 'Stage 3', title: 'Travel operations', text: 'Done: bookings, transport and airport information, documents, expenses and group splitting. Remaining: public-transport timetables (no free source covers most Indian cities yet).' },
       { stage: 'Stage 4', title: 'Travel commerce', text: 'Provider hand-offs only. Ordering and booking need real provider integrations with understood terms; no own payments.' },
-      { stage: 'Stage 5', title: 'Intelligent travel companion', text: 'Done: context-aware companion with confirmable actions. Next: proactive disruption alerts.' },
+      { stage: 'Stage 5', title: 'Intelligent travel companion', text: 'Done: context-aware companion with confirmable actions, and heads-up alerts for the days ahead (rain or heat at an outdoor stop, a stop closed at its time, a leg that can’t be made) with a one-tap fix you confirm.' },
     ],
     available: [
       'Trips with several destinations, dates, party, budget and preferences, by AI planner or by hand',
       'Editable day-wise itinerary with evidence-backed labels, pins, schedule checks and partial re-planning',
       'Discovery of real food, shops, experiences, nature and services, with saved places and add-to-day',
       'Bookings, budget and expenses (currency, group split), documents and checklists',
-      'Travel companion with confirmable suggestions, plus a post-trip summary',
+      'Travel companion with confirmable suggestions, heads-up alerts with one-tap fixes, plus a post-trip summary',
+      'Optional sign-in, so your trips follow you across devices',
     ],
-    planned: ['Accounts (identity is per browser today)', 'Ordering, booking and ticketing integrations (need commercial providers)', 'Public-transport timetables', 'Proactive disruption alerts'],
-    stack: ['React 19', 'Leaflet + OSM', 'FastAPI', 'Open-Meteo', 'OSRM', 'Overpass / Nominatim', 'Frankfurter', 'Groq LLM router'],
+    planned: ['Ordering, booking and ticketing integrations (need commercial providers)', 'Public-transport timetables', 'Push notifications for alerts'],
+    stack: ['React 19', 'Leaflet + OSM', 'FastAPI', 'Neon Postgres + Neon Auth', 'Open-Meteo', 'OSRM', 'Overpass / Nominatim', 'Frankfurter', 'Groq LLM router', 'Claude Haiku (optional, budget-capped)'],
   },
 
   // ── Earlier experiments (frozen: in development) ──

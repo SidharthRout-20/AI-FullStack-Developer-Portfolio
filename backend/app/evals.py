@@ -382,6 +382,34 @@ async def _safarnaama_moments(_: Request) -> Result:
     return _score([(name, want, placeless(name)) for name, want in MOMENTS])
 
 
+PLAN_METRICS = ("cases", "unmeasured", "passing", "passing_if_names_ok", "valid", "repaired", "pin_rate",
+                "unverified_rate", "nested_plans", "folded", "feasible", "within_budget", "over_budget_median_pct", "too_small_budget_flagged",
+                "plan_p50_s", "plan_p95_s", "guide_p50_s", "guide_p95_s", "tokens_per_trip", "usd_per_trip",
+                "inr_per_trip", "usd_inr", "calls_by_model", "ran_at", "golden_version")  # fmt: skip
+
+
+async def _safarnaama_plans(_: Request) -> Result:
+    """Plan quality on the golden set, scored from the newest recorded live run per provider (score.py). Recording a
+    run calls the model and costs the owner's quota or money, so it is owner-run (python -m safarnama.evals); this
+    suite only re-scores what was recorded, so pressing Run here never calls a model."""
+    from safarnama.evals.score import golden, latest_runs, summarise
+
+    runs = latest_runs()
+    if not runs:
+        return {"value": None, "passed": 0, "total": len(golden()["cases"]), "failures": [], "status": "unmeasured",
+                "extra": {"note": "No recorded run yet: python -m safarnama.evals --provider groq"}}  # fmt: skip
+    side = {p: summarise(r) for p, r in runs.items()}
+    main = side.get("groq") or next(iter(side.values()))
+    return {
+        "value": main["passing"]["value"], "passed": main["passing"]["k"], "total": main["passing"]["n"],
+        "failures": [{"input": f["id"], "expected": "a plan a traveller can use as it is", "got": f["why"][:160]}
+                     for f in main["failures"][:6]],
+        "extra": {"ci95": main["passing"]["ci95"], "headline": main["provider"],
+                  "providers": {p: {k: v.get(k) for k in PLAN_METRICS} for p, v in side.items()},
+                  "recorded": {p: r["file"] for p, r in runs.items()}},
+    }  # fmt: skip
+
+
 # ── Platform ─────────────────────────────────────────────────────────────
 BROKEN_JSON = [
     ('{"title": "Trip", "days": [{"day": 1}, {"day": 2}', "title"), ('```json\n{"title": "A"}\n```', "title"),
@@ -590,6 +618,12 @@ SUITES = [
           "Hybrid search (local embeddings + BM25, fused with RRF) on a labelled demo repo: is the right file in the top 3?", _codelens_retrieval, len(QUESTIONS)),
     Suite("safarnaama.moments", "safarnaama", "Tells places from moments", "app", "classification accuracy",
           "Itinerary stops: real places go on the map; hotel meals, taxi rides and rests don't.", _safarnaama_moments, len(MOMENTS)),
+    Suite("safarnaama.plans", "safarnaama", "Plans you can use as they are", "app", "plans passing every check",
+          "30 golden trip requests (India and abroad, 1-7 days, solo to 6, tight to treat budgets, known traps) "
+          "planned live by the owner and recorded; scored here for valid days, places pinned on the map, every place "
+          "confirmed on the map or Wikidata, no stop inside another, a feasible schedule and the budget. Pressing Run re-scores the "
+          "recording; it never calls a model.", _safarnaama_plans, 30, None,
+          ("ISO 25010 functional correctness", "NIST AI RMF valid & reliable")),
     Suite("jasoos.evidence", "jasoos", "Extracts the evidence", "app", "evidence recall",
           "CI logs from pytest, Jest, Node and GitHub Actions: are the failures and exceptions extracted?", _jasoos_evidence, len(LOGS)),
     Suite("platform.security", "platform", "Security controls hold", "app", "controls passing",

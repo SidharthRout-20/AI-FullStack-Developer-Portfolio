@@ -172,6 +172,6 @@ describe('product registry', () => {
     const { PRODUCTS } = await import('../site/products')
     const slugs = PRODUCTS.map((p) => p.slug)
     expect(new Set(slugs).size).toBe(slugs.length)
-    for (const p of PRODUCTS) if (p.status === 'live') expect(p.route).toMatch(/^\//)
+    for (const p of PRODUCTS) if (p.status === 'live') expect(p.app?.route).toMatch(/^\//)
   })
 })
