@@ -109,7 +109,7 @@ export function Guidebook({ trip, api, owner, member, keep, setNote, slots }) {
   return (
     <div className="space-y-12">
       <CostMeter est={tier ? levels[tier] : null} tier={tier} cur={cur} trip={trip} making={making} error={g.status === 'error' ? g.error : null} onRetry={() => void g.make(undefined, true)} />
-      <JumpNav />
+      <JumpNav hide={slots.money ? [] : ['money']} />
       <Section id="stay" kicker="Where you'll stay" title="Pick your kind of stay">
         <StayPicker trip={trip} api={api} guide={g.guide} levels={levels} tier={tier} onPick={choose} cur={cur} people={people} setNote={setNote} making={making} live={g.live} />
       </Section>
@@ -127,7 +127,7 @@ export function Guidebook({ trip, api, owner, member, keep, setNote, slots }) {
       <Section id="around" kicker="Getting there and around" title="Fares and good to know">
         {g.guide ? <Around guide={g.guide} cur={cur} canMake={canMake} onOrigin={(o) => { safe(() => localStorage.setItem(ORIGIN_KEY, o)); void g.make(o, true) }} making={g.status === 'making'} /> : <Placeholder making={making} />}
       </Section>
-      <Section id="money" kicker="Money" title="What's left to spend">{slots.money}</Section>
+      {slots.money && <Section id="money" kicker="Money" title="What's left to spend">{slots.money}</Section>}
       <Section id="pack" kicker="Take it with you" title="Your trip pack">
         {slots.pack}
         {slots.bookings && <Fold id="g-bookings" label="Bookings and documents">{slots.bookings}</Fold>}
@@ -176,11 +176,11 @@ function Placeholder({ making }) {
 }
 
 /** Sticky chapter pills: jump anywhere in the guide. */
-function JumpNav() {
+function JumpNav({ hide = [] }) {
   return (
     <nav aria-label="Guide sections" className="sticky top-16 z-20 -mx-4 overflow-x-auto px-4 [scrollbar-width:none]">
       <div className="ui-tabs-list inline-flex gap-0.5 rounded-xl border border-white/[0.06] bg-ink-900/85 p-1 backdrop-blur-md">
-        {SECTIONS.map(([id, label]) => (
+        {SECTIONS.filter(([id]) => !hide.includes(id)).map(([id, label]) => (
           <a key={id} href={`#g-${id}`} className="ui-tab rounded-lg px-3 py-1.5 text-[12.5px] font-medium whitespace-nowrap text-ink-300 hover:text-white">{label}</a>
         ))}
       </div>
@@ -468,8 +468,8 @@ function Around({ guide, cur, canMake, onOrigin, making }) {
         )}
         {guide.getting_there?.length ? (
           <ul className="mt-2 space-y-2">
-            {guide.getting_there.map((w) => (
-              <li key={w.mode} className="flex items-start gap-3 text-[13.5px]">
+            {guide.getting_there.map((w, i) => (
+              <li key={`${w.mode}-${i}`} className="flex items-start gap-3 text-[13.5px]">
                 <span className="grid size-9 shrink-0 place-items-center rounded-full bg-white/[0.06] text-white"><Icon of={TRAVEL_ICON[w.mode] ?? Compass} className="size-4" /></span>
                 <span className="min-w-0 flex-1"><span className="font-semibold text-white capitalize">{w.mode}</span>{w.hours ? <span className="text-ink-400"> · about {w.hours} h</span> : null}<span className="block text-[12.5px] text-ink-400">{w.what}</span></span>
                 <span className="shrink-0 font-semibold text-white">{rangeText(w.fare, cur, ' a person')}</span>
@@ -491,7 +491,7 @@ function Around({ guide, cur, canMake, onOrigin, making }) {
           <div key={dg.destination} className="rounded-2xl border border-white/[0.07] p-4">
             <p className="pc-head text-[18px] text-white">Around {dg.destination}</p>
             <ul className="mt-2 space-y-1.5">
-              {dg.around.map((r) => <li key={r.mode} className="flex items-baseline gap-2 text-[13.5px]"><span className="min-w-0 flex-1"><span className="font-semibold text-white">{r.mode}</span> <span className="text-[12.5px] text-ink-400">{r.what}</span></span><span className="shrink-0 font-semibold text-white">{rangeText(r.fare, cur, per[r.per] ?? '')}</span></li>)}
+              {dg.around.map((r, i) => <li key={`${r.mode}-${i}`} className="flex items-baseline gap-2 text-[13.5px]"><span className="min-w-0 flex-1"><span className="font-semibold text-white">{r.mode}</span> <span className="text-[12.5px] text-ink-400">{r.what}</span></span><span className="shrink-0 font-semibold text-white">{rangeText(r.fare, cur, per[r.per] ?? '')}</span></li>)}
             </ul>
             {dg.tips?.length > 0 && <ul className="mt-3 space-y-1.5 border-t border-white/[0.07] pt-3 text-[13px] text-ink-300">{dg.tips.map((t) => <li key={t} className="flex gap-2"><Lightbulb className="mt-0.5 size-3.5 shrink-0 text-ink-400" /> {t}</li>)}</ul>}
           </div>

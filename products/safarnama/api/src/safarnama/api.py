@@ -36,6 +36,7 @@ from appcore.security import limiter, rate_limit_value
 from safarnama import guide as trip_guide
 from safarnama import liteapi as trip_live
 from safarnama import logic as trip_logic
+from safarnama.capacity import Busy
 from safarnama.service import TripService
 
 router = APIRouter(prefix="/api/trips", tags=["tripweaver"])
@@ -134,11 +135,34 @@ def _stream(gen: Callable[[], AsyncIterator[dict[str, Any]]]) -> StreamingRespon
         except httpx.HTTPError:
             yield sse("error", {"message": "A map/weather service didn't respond. Please try again."})
         except Exception as exc:  # noqa: BLE001
-            yield sse("error", {"message": llm_failure(exc)})
+            wait = _retry_after(exc)
+            yield sse("error", {"message": llm_failure(exc), **({"retry_after": round(wait)} if wait else {})})
 
     return StreamingResponse(
         events(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
     )
+
+
+def _take(svc: TripService, kind: str, who: str | None) -> None:
+    """Count one AI start against the site's shared capacity, or answer 429 with how long to wait."""
+    if svc.capacity is None:
+        return
+    try:
+        svc.capacity.take(kind, who)
+    except Busy as exc:
+        raise HTTPException(429, str(exc), headers={"Retry-After": str(exc.retry_after)}) from None
+
+
+def _retry_after(exc: BaseException) -> float | None:
+    """How long the AI provider asked us to wait, when the failure was its free-tier limit."""
+    seen: BaseException | None = exc
+    for _ in range(4):
+        if seen is None:
+            return None
+        if (wait := getattr(seen, "retry_after", None)) is not None:
+            return float(wait)
+        seen = seen.__cause__ or seen.__context__
+    return None
 
 
 async def _guard(coro: Awaitable[Any]) -> Any:
@@ -378,6 +402,7 @@ def issue_owner(request: Request) -> dict[str, str]:
 @limiter.limit("6/minute")
 async def plan(request: Request, body: PlanIn, svc: Trips, w: Caller) -> StreamingResponse:
     owner = need_owner_token(w)
+    _take(svc, "plan", owner)
     today = dt.date.today()
 
     async def events() -> AsyncIterator[dict[str, Any]]:
@@ -641,6 +666,9 @@ async def get_guide(trip_id: str, svc: Trips, w: Caller) -> dict[str, Any]:
 @limiter.limit("4/minute")
 async def make_guide(request: Request, trip_id: str, body: GuideIn, svc: Trips, w: Caller) -> dict[str, Any]:
     trip, _ = access(svc, trip_id, w, "member")
+    have, origin = trip.get("guide"), (body.origin or "").strip()[:80] or None
+    if not have or body.refresh or (origin is not None and origin != have.get("origin")):
+        _take(svc, "guide", w.owner)  # only when the model will be asked
     await _guard(svc.guide(trip, body.origin, body.refresh))
     fresh = svc.db.get("trips", trip["id"])
     return {"guide": fresh["guide"], "estimate": trip_guide.estimates(fresh), "live": _live(svc)}

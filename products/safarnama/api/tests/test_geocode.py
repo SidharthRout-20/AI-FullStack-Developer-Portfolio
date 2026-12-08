@@ -76,3 +76,32 @@ def test_near_duplicates_prefer_the_exact_spelling():
     ]}  # fmt: skip
     assert asyncio.run(_tools(twins, []).geocode_city("Mahabaleshwar", "India", region="Maharashtra"))["lat"] == 17.92
     assert asyncio.run(_tools(twins, []).geocode_city("Mahabaleshwar", "India"))["lat"] == 17.92
+
+
+def test_place_lookups_ask_for_english_names():
+    """A stop is matched against the map's name for it: '明治神宮' shares no word with 'Meiji Shrine', so the map
+    services are asked for English names (Photon with lang=en, Nominatim with accept-language=en)."""
+    seen: list[httpx.Request] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        seen.append(req)
+        if "photon" in req.url.host:
+            return httpx.Response(503)  # busy: the lookup falls back to Nominatim
+        return httpx.Response(200, json=[{"lat": "35.676", "lon": "139.699", "display_name": "Meiji Jingu, Shibuya"}])
+
+    t = Tools()
+    t._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    hit = asyncio.run(t.geocode_place("Meiji Shrine", (35.68, 139.76)))
+    assert hit and hit["label"] == "Meiji Jingu"
+    photon, nominatim = seen[0], seen[-1]
+    assert photon.url.params["lang"] == "en"
+    assert nominatim.url.params["accept-language"] == "en"
+
+
+def test_places_nearby_use_the_english_name_when_the_map_has_one():
+    from safarnama.service import _english
+
+    assert (
+        _english({"name": "北京飯店", "name:en": "Beijing Hanten", "amenity": "restaurant"})["name"] == "Beijing Hanten"
+    )
+    assert _english({"name": "SUSHIYOKO"})["name"] == "SUSHIYOKO"  # no English name: kept as it is

@@ -50,6 +50,7 @@ from appcore.logs import configure_logging
 from appcore.security import SecurityHeadersMiddleware, limiter
 from appcore.tls import use_system_certificates
 from safarnama import api as trip_api
+from safarnama.capacity import Capacity
 from safarnama.liteapi import LiteAPI
 
 logger = logging.getLogger(__name__)
@@ -104,6 +105,8 @@ def create_app(
         app.state.suite = Suite(settings, rag, keeper)
         app.state.trips = app.state.suite.trips  # Safarnaama's API reads its service from here
         app.state.trips.live = LiteAPI.from_settings(settings)  # live hotel prices, when LITEAPI_KEY is set
+        if settings.environment != "test":
+            app.state.trips.capacity = Capacity(app.state.trips.db)  # plans counted across every server copy
         app.state.efi = efi_factory(settings)
         scheduler = asyncio.create_task(app.state.suite.flows.scheduler()) if jobs else None
         logger.info("Ready - %d chunks indexed, LLM provider=%s", rag.store.count(), settings.llm_provider)
@@ -151,6 +154,7 @@ def create_app(
             "X-Visitor",
             "Authorization",
         ],
+        expose_headers=["Retry-After"],  # Safarnaama's planner waits this long when the shared AI capacity is busy
         allow_credentials=False,
         max_age=600,
     )

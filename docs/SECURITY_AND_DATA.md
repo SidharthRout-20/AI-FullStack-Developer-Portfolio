@@ -35,6 +35,7 @@ per schema, with parameterised SQL only.
 | Tara | Saved things: reminders, bills, where things are, lists, occasions, subscriptions, photos attached to them | `keeper` (rows carry an `owner` column) | That person only (owner hash on every query) | Until deleted; unattached photos after 24 h |
 | Safarnaama | Trips: plan, guide, budget and split, bookings, expenses, saved places, the chosen stay level | `tripweaver` | The owner; people holding the trip's share key see the plan (not owner-only fields) | Until deleted |
 | Safarnaama | Map lookups (place name → coordinates), no personal data | `tripweaver`, collection `geo` | Server only | Found: 30 days; not found: 3 days |
+| Safarnaama | AI capacity ledger: kind (plan or guide), time, the first 16 characters of the owner hash; never the prompt | `tripweaver`, collection `ai_capacity` | Server only | 2 days |
 | CodeLens | Indexed public GitHub repositories, their chunks and search index, who indexed each | `codelens` | Listed and deletable only by whoever indexed it; the link opens for anyone (public code, shareable with a new joiner) | Until deleted |
 | Jasoos | Investigations: the logs and notes you paste (secrets redacted before anything is stored or sent to the model), the analysis | `efi` | That person only | Until deleted |
 | Site | Visits: path, referring site, screen-width class, link tag; the visitor is a salted hash that changes daily (no IPs, no cookies) | `visits` | The site owner (Insights) | Kept (no personal data) |
@@ -93,6 +94,7 @@ the browser, logged, or returned (a security control checks every public respons
 | Site security headers | `frontend/vercel.json` | `nosniff`, referrer policy, `X-Frame-Options: DENY`, permissions policy, COOP; an enforced Content-Security-Policy (scripts only from the site, no inline scripts, connections only to the API and the sign-in service). It ran report-only first: every main page in both skins, trip pages with maps and hotel photos, and the start of Google sign-in reported nothing it would block (the one report, zod's `Function('')` probe, is caught by zod, which then runs without it) |
 | Production mode | `CoreSettings.is_production` | On Vercel production the interactive API docs and schema are hidden |
 | Rate limits | `slowapi` on every costly or abusable endpoint | e.g. indexing 5/min, readiness 20/min, trip planning 6/min (verified live: the 21st readiness request in a minute gets 429) |
+| Shared AI capacity | `safarnama/capacity.py` | Site-wide: 3 plans and 4 guides start per rolling minute, 10 plans per traveller a day, counted in Postgres so every serverless instance shares the count; over it, 429 with `Retry-After` |
 | Input limits | Pydantic models with bounded fields | Oversized input is refused before any model sees it |
 | Owner-only and admin APIs | Insights, control room, router diagnostics | Without the key: 401/403/503, or 404 when no admin key is configured |
 | Prompt-injection guard | Portfolio Q&A pipeline | Instruction-override phrasing is refused before the model |
@@ -114,7 +116,7 @@ The Quality page's **security suite** exercises 13 of these against the running 
 
 | Limit | Why it is like this | Next step |
 | --- | --- | --- |
-| Rate limits are counted per serverless instance | slowapi keeps counters in memory | A shared counter (Upstash Redis has a free tier) makes limits global |
+| Per-IP rate limits are counted per serverless instance | slowapi keeps counters in memory | The costly part (Safarnaama's AI planning) now has a shared, site-wide count in Postgres; a shared store for slowapi (Upstash Redis has a free tier) would make the per-IP limits global too |
 | Tara's chats don't follow a signed-in person to another device | Transcripts are kept off the server on purpose | Opt-in sync for signed-in accounts, deletable in one place |
 | Progress ticks (CodeLens week plan, Safarnaama day parts) are per device | Small UI state | Store them with the repo or trip for signed-in people |
 | Tokens and the owner key are in localStorage | Simple, works without cookies across two domains | The enforced CSP blocks injected and third-party scripts, the usual way such tokens are stolen; httpOnly cookies on one domain would remove the rest |

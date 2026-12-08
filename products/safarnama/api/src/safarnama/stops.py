@@ -11,7 +11,9 @@ from __future__ import annotations
 import re
 import unicodedata
 
-_STAY_WORDS = r"(?:hotel|homestay|home ?stay|resort|guest ?house|stay|room|accommodation|villa|lodge|airbnb)"
+_STAY_WORDS = (
+    r"(?:hotel|homestay|home ?stay|resort|guest ?house|stay|room|accommodation|villa|lodge|airbnb|houseboat|board)"
+)
 # meals and breaks at wherever the traveller is staying ("Breakfast at Hotel"), not at a named one
 _MEAL_AT_STAY = re.compile(
     rf"^(?:\w+\s+){{0,2}}(?:breakfast|brunch|lunch|dinner|tea|coffee|meal|supper)\b(.*)\b{_STAY_WORDS}\b", re.I
@@ -21,7 +23,7 @@ _PLACELESS = re.compile(
     r"^(?:"
     # moving around, arriving, leaving, resting, packing
     r"(?:return|back|head back|go back|check[- ]?in|check[- ]?out|pack|packing|rest|relax|unwind|free time|"
-    r"drive|travel|transfer|depart|departure|arrive|arrival|leave|journey|commute|freshen up)\b"
+    r"drive|travel|transit|transfer|depart|departure|arrive|arrival|leave|journey|commute|freshen up)\b"
     # getting somewhere by taxi, cab, bus...: "Taxi to Patan", "Cable-car descent & taxi back to Kathmandu"
     r"|.*\b(?:taxi|cab|uber|ola|grab|rickshaw|tuk-?tuk|shuttle|bus|train|flight|ferry|transfer|drive)\s+"
     r"(?:to|back|from|ride to)\b"

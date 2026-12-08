@@ -25,6 +25,7 @@ from appcore.logs import configure_logging
 from appcore.security import SecurityHeadersMiddleware, limiter
 from appcore.settings import database_hint
 from safarnama import api
+from safarnama.capacity import Capacity
 from safarnama.liteapi import LiteAPI
 from safarnama.service import Tools, TripService
 from safarnama.settings import SafarnamaSettings, get_settings
@@ -51,6 +52,8 @@ def create_app(
     app.state.settings = settings
     app.state.trips = TripService(store, get_llm, tools)
     app.state.trips.live = LiteAPI.from_settings(settings)  # None without LITEAPI_KEY: live hotel prices off
+    if settings.environment != "test":
+        app.state.trips.capacity = Capacity(store)  # plans counted across every server copy
     app.state.accounts = accounts_from(settings.neon_auth_base_url)  # None: sign-in off
 
     app.add_middleware(ErrorsAsJSON)  # inside CORS: even a crash answers with CORS headers
@@ -60,6 +63,7 @@ def create_app(
         allow_origin_regex=settings.cors_origin_regex or None,
         allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
         allow_headers=["Content-Type", "Authorization", "X-Trip-Owner", "X-Trip-Share", "X-TZ-Offset"],
+        expose_headers=["Retry-After"],  # the planner waits this long when the shared AI capacity is busy
         max_age=600,
     )
     app.add_middleware(SecurityHeadersMiddleware, settings=settings)

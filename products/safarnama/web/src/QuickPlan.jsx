@@ -7,7 +7,7 @@
  *              from the destination, and optional special requests
  * The choices become a precise request for the AI planner, which streams its progress and opens the new trip.
  */
-import { ArrowLeft, Baby, CalendarDays, Check, Dices, Heart, MapPin, Plus, RefreshCw, Search, Sparkles, User, Users, Wand2 } from 'lucide-react'
+import { ArrowLeft, Baby, CalendarDays, Check, Compass, Dices, Heart, Hourglass, MapPin, Plus, RefreshCw, Search, Sparkles, User, Users, Wand2 } from 'lucide-react'
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { navigate } from '@appcore/web/router'
@@ -16,6 +16,7 @@ import { Button, ErrorNote, inputClass } from '@appcore/web/ui'
 import { JourneyLoader, packIdeas, packingWithPicks } from './Journey'
 import { tripApi, trips as tripsApi } from './api'
 import { appPath } from './base'
+import { availableExamples } from './examples'
 import { PhotoCredit, photoFor } from './Visuals'
 import { homeCurrency, shortMoney, symbolOf } from './money'
 import { cardColour, usePersonal } from './skin'
@@ -32,15 +33,29 @@ const LEVELS = [
 ]
 const roundTo = (n, step) => Math.max(step, Math.round(n / step) * step)
 
-/** Runs the AI planner and streams its steps; opens the trip when it's ready. Shared with the free-text planner. */
+/** Runs the AI planner and streams its steps; opens the trip when it's ready. Shared with the free-text planner.
+ * When the site's shared free-tier capacity is busy, the server says how long to wait: the planner shows a countdown
+ * and tries again by itself (twice at most; a longer wait is shown as an error with the examples to open instead). */
+const AUTO_RETRIES = 2
+const LONGEST_WAIT_S = 90
 export function usePlanStream() {
   const [steps, setSteps] = useState([])
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(null)
-  const run = async (prompt, choices = {}, onDone = null) => {
+  const [wait, setWait] = useState(null) // { until, seconds, message } while waiting for capacity
+  const last = useRef(null)
+  const run = async (prompt, choices = {}, onDone = null, tries = 0) => {
+    last.current = { prompt, choices, onDone, tries }
     setBusy(true)
     setError(null)
+    setWait(null)
     setSteps([{ name: 'understand', detail: 'reading your request…', done: false }])
+    const busyOr = (message, seconds) => {
+      if (seconds && seconds <= LONGEST_WAIT_S && tries < AUTO_RETRIES) {
+        setSteps([])
+        setWait({ until: Date.now() + seconds * 1000, seconds, message })
+      } else setError(message)
+    }
     try {
       await tripsApi.plan(prompt, choices, (ev) => {
         if (ev.event === 'step') {
@@ -57,19 +72,69 @@ export function usePlanStream() {
           const extra = onDone ? Promise.race([Promise.resolve(onDone(t)).catch(() => null), new Promise((r) => setTimeout(r, 6000))]) : null
           void Promise.all([keepBudget, extra]).then(() => navigate(appPath(`/${t.id}`)))
         }
-        else if (ev.event === 'error') setError(String(ev.message))
+        else if (ev.event === 'error') busyOr(String(ev.message), Number(ev.retry_after) || 0)
       })
     } catch (e) {
-      setError(errorText(e))
+      if (e?.status === 429) busyOr(errorText(e), e.retryAfter)
+      else setError(errorText(e))
     } finally {
       setBusy(false)
     }
   }
+  // The countdown ends: plan again with the same request.
+  useEffect(() => {
+    if (!wait) return
+    const timer = window.setTimeout(() => {
+      const l = last.current
+      if (l) void run(l.prompt, l.choices, l.onDone, l.tries + 1)
+    }, Math.max(0, wait.until - Date.now()))
+    return () => window.clearTimeout(timer)
+  }, [wait])
   const reset = () => {
     setSteps([])
     setError(null)
+    setWait(null)
   }
-  return { steps, busy, error, run, reset }
+  return { steps, busy, error, wait, run, reset }
+}
+
+/** Waiting for capacity: a live countdown, and example trips to open meanwhile. */
+export function PlannerWait({ wait, onCancel }) {
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    const t = window.setInterval(() => setNow(Date.now()), 1000)
+    return () => window.clearInterval(t)
+  }, [])
+  const left = Math.max(0, Math.ceil((wait.until - now) / 1000))
+  return (
+    <div role="status" className="rounded-2xl border border-amber-400/30 bg-amber-400/[0.07] p-4 text-[13.5px] text-ink-200">
+      <p className="flex items-center gap-2 font-semibold text-white"><Hourglass className="size-4 text-amber-400" /> {left > 0 ? `Trying again in ${left} s` : 'Trying again…'}</p>
+      <p className="mt-1">{wait.message}</p>
+      <div className="mt-2 h-1 overflow-hidden rounded-full bg-white/[0.08]">
+        <div className="h-full bg-amber-400 transition-[width] duration-1000 ease-linear" style={{ width: `${100 - (left / wait.seconds) * 100}%` }} />
+      </div>
+      <ExampleLinks lead="Meanwhile, open an example trip:" />
+      <button type="button" className="mt-3 text-[12.5px] text-ink-400 underline-offset-2 hover:text-white hover:underline" onClick={onCancel}>Cancel</button>
+    </div>
+  )
+}
+
+/** Links to the example trips (only those whose snapshot ships with the app). */
+export function ExampleLinks({ lead = 'Or open an example trip:', className = 'mt-3' }) {
+  const list = availableExamples()
+  if (!list.length) return null
+  return (
+    <div className={className}>
+      <p className="text-[12.5px] text-ink-400">{lead}</p>
+      <div className="mt-1.5 flex flex-wrap gap-2">
+        {list.map((e) => (
+          <button key={e.slug} type="button" className="chip" title={e.line} onClick={() => navigate(appPath(`/example-${e.slug}`))}>
+            <Compass className="size-3" /> {e.place}
+          </button>
+        ))}
+      </div>
+    </div>
+  )
 }
 
 export function QuickPlan() {
@@ -141,6 +206,13 @@ export function QuickPlan() {
     ? {}
     : { initial: { opacity: 0, x: dir * 40 }, animate: { opacity: 1, x: 0 }, exit: { opacity: 0, x: dir * -40 }, transition: { duration: 0.32, ease: [0.25, 0.1, 0.25, 1] } }
 
+  if (plan.wait) {
+    return (
+      <section className="ui-card rounded-3xl border border-white/[0.07] bg-ink-900/60 p-5 sm:p-7">
+        <PlannerWait wait={plan.wait} onCancel={plan.reset} />
+      </section>
+    )
+  }
   if (plan.busy || plan.steps.length > 0) {
     return (
       <section className="ui-card rounded-3xl border border-white/[0.07] bg-ink-900/60 p-5 sm:p-7">
@@ -153,6 +225,7 @@ export function QuickPlan() {
             <Button variant="secondary" onClick={plan.reset}>Change my choices</Button>
           </div>
         )}
+        {!plan.busy && plan.error && <ExampleLinks />}
       </section>
     )
   }

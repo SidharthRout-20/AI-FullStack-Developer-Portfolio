@@ -710,6 +710,40 @@ Phase 1: live prices in Safarnaama, booking on Nuitee's whitelabel site.
   on real queries": the eval suites say how good answers are on labelled cases, this says how reliably and quickly
   people got answers.
 
+### 3.14 Ready for a crowd: shared AI capacity and example trips
+
+The whole site runs on Groq's free tier: about 8,000 tokens a minute and 200,000 a day per model. One trip (understand
+~0.4k + plan ~2.3k + guide ~3.8k tokens, measured from the live call log in 3.13) is about 6.5k tokens, so a burst of
+visitors (a LinkedIn post) would otherwise start plans that the provider refuses halfway.
+
+- **Shared capacity** (`products/safarnama/api/src/safarnama/capacity.py`). Before any model call, `POST /plan` and a
+  guide that needs writing take a slot: at most 3 plans and 4 guides start in any rolling minute site-wide, and one
+  traveller can start 10 plans a day. Starts are written to the shared store (`tripweaver`, collection `ai_capacity`,
+  Postgres in production), so every serverless instance sees the same count; the per-IP `slowapi` limits only see
+  their own instance. Over the limit, the answer is **429 with `Retry-After`** and a plain sentence ("Yours can start
+  in about 40 seconds"). Reading a guide that already exists costs nothing. The check is soft by design: two instances
+  checking at the same moment can both pass, and if the store can't be read the request goes ahead. Off in tests.
+- **The provider's own limit.** When Groq still refuses, the router's `NoCompatibleModelError` carries the wait it was
+  given; the plan stream's `error` event now includes `retry_after`, so both cases look the same to the browser.
+- **Waiting in the browser** (`usePlanStream`, `PlannerWait` in `QuickPlan.jsx`). A wait of up to 90 s shows a live
+  countdown and plans again by itself, twice at most; anything longer is shown as the error. Both offer the example
+  trips. CORS exposes `Retry-After` so the browser can read it.
+- **Example trips** (`web/src/examples.js`, `examples/*.json`). Four real plans (Rishikesh, Jaipur, Munnar &
+  Alleppey, Tokyo) open at `/safarnaama/example-<slug>` instantly, without the AI or the trip API. Each snapshot was
+  made by `web/scripts/record-example.mjs`: the planner plans the trip on a local server, the trip page is opened with
+  a dev-only recorder (`recordTripApi`, compiled out of production builds) and every fold is opened; each answer the
+  page read is saved under its call and arguments (`discover:[{"group":"stay",…}]`). Opening the example replays
+  them through `exampleApi`, which refuses anything else with a reason. Owner and share keys are removed; live hotel
+  prices are never kept (they'd be stale); the page says it's an example and when it was planned. Snapshots are
+  loaded lazily (one small chunk each), so they don't slow the planner.
+- **Typed requests keep the group and budget.** "for 4 friends, total budget ₹40,000" now gives 4 travellers and a
+  ₹40,000 budget (`TripRequest.people`, `budget_total`, `budget_currency`); before, only Quick Plan's explicit choices
+  set them. Explicit choices still win.
+- **Found while recording the examples.** (1) When Photon is down, the Nominatim fallback answered in the local
+  script ("明治神宮"), which shares no word with "Meiji Shrine", so the name check (3.8) rejected every Tokyo stop. Both
+  map services are now asked for English names (`lang=en`, `accept-language=en`); a test pins it. (2) "Transit to
+  Alleppey" and "Lunch on board" (a houseboat) are part of the day, not places to look up (`stops.placeless`).
+
 ---
 
 ## 4. Running and testing it

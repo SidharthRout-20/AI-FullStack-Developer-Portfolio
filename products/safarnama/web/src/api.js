@@ -7,6 +7,7 @@ import { API_BASE as BASE } from './config'
 import { createSSEParser } from '@appcore/web/sse'
 import { ApiError, sessionError } from '@appcore/web/http'
 import { accountToken } from './account'
+import { recordTripApi } from './examples'
 
 const KEY = 'tripweaver-owner-token'
 const SHARE = 'tripweaver-share-'
@@ -86,7 +87,7 @@ const qs = (params) => {
 /** Trip-scoped API: every call carries the owner token and (if any) this trip's share key. */
 export function tripApi(id) {
   const t = (method, path = '', body) => call(method, `/${id}${path}`, body, id)
-  return {
+  return recordTripApi({
     get: () => t('GET'),
     update: (body) => t('PATCH', '', body),
     remove: () => t('DELETE'),
@@ -139,7 +140,7 @@ export function tripApi(id) {
     summary: () => t('GET', '/summary'),
     nextIdeas: () => t('POST', '/next-ideas'),
     liveUrl: (shareKey) => `${BASE}/api/trips/${id}/live${qs({ share: shareKey || shareKeyFor(id) })}`,
-  }
+  })
 }
 
 export const trips = {
@@ -161,7 +162,12 @@ export const trips = {
     // An older server rejects fields it doesn't know (422 extra_forbidden). The prompt already says everything,
     // so plan from the prompt alone rather than failing.
     if (res.status === 422 && Object.keys(extra).length && (await rejectsExtras(res))) res = await send({ prompt })
-    if (!res.ok || !res.body) throw await failure(res)
+    if (!res.ok || !res.body) {
+      const err = await failure(res)
+      // Busy: the server says when planning can start (site-wide free-tier capacity), so the planner can wait for it.
+      if (res.status === 429) err.retryAfter = Number(res.headers.get('Retry-After')) || 30
+      throw err
+    }
     const reader = res.body.pipeThrough(new TextDecoderStream()).getReader()
     const feed = createSSEParser(onEvent)
     for (;;) {

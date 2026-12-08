@@ -34,6 +34,7 @@ from appcore.ai import Lenient, ask_json
 from appcore.docstore import DocStore, new_id
 from safarnama import logic as trip_logic
 from safarnama import stops, travel
+from safarnama.capacity import Capacity
 from safarnama.ecosystem import TripEcosystem
 from safarnama.guide import GuideMixin
 from safarnama.liteapi import LiteAPI
@@ -74,6 +75,23 @@ class TripRequest(Lenient):
     party: Literal["solo", "couple", "family", "friends", "group"] | None = None
     legs: list[Leg] = Field(default_factory=list, max_length=4)
     broad: str | None = Field(None, max_length=80)  # a whole country or big region the traveller named
+    people: int | None = Field(None, ge=1, le=50)  # how many are travelling, when the request says ("4 friends")
+    budget_total: float | None = Field(None, gt=0, le=100_000_000)  # the whole trip's budget, when it says
+    budget_currency: str | None = None  # ISO code of that budget ("INR" for ₹)
+
+    @field_validator("people", "budget_total", mode="before")
+    @classmethod
+    def _number(cls, v: Any) -> Any:
+        try:
+            n = float(str(v).replace(",", "")) if v not in (None, "", "null") else None
+        except ValueError:
+            return None
+        return None if n is None or n <= 0 else n
+
+    @field_validator("budget_currency", mode="before")
+    @classmethod
+    def _currency(cls, v: Any) -> Any:
+        return v.strip().upper() if isinstance(v, str) and re.fullmatch(r"\s*[A-Za-z]{3}\s*", v) else None
 
     @field_validator("party", mode="before")
     @classmethod
@@ -287,7 +305,11 @@ UNDERSTAND_SYSTEM = """Extract a trip request as JSON: {"destination": str (city
 "party": "solo"|"couple"|"family"|"friends"|"group"|null,
 "legs": [{"destination": str, "country": str|null, "region": str|null, "days": int}] (ONLY when several cities are requested, in order;
 otherwise []),
-"broad": str|null}. Today is {today}.
+"broad": str|null, "people": int|null (how many are travelling, only if the request says: "4 friends" = 4,
+"family of 4" = 4, "for two"/"a couple" = 2, "solo" = 1), "budget_total": number|null (the whole trip's budget if the
+request gives one; a per-person or per-day figure only if it says so, then multiplied out), "budget_currency": ISO
+code|null ("INR" for ₹ or Rs, "USD" for $)}. Today is {today}.
+"party" is "friends" when they say friends, "family" with children or family, "couple" for two partners.
 If the traveller names a whole COUNTRY (e.g. "Pakistan", "Japan", "Vietnam") or a very large region (e.g. "Rajasthan",
 "Kerala", "Scandinavia") instead of a city or town, choose for them: destination = the best-known city to visit there
 for that many days (for 5+ days you may add legs with a second well-known city), country = that country, and
@@ -416,6 +438,13 @@ def _geo_id(key: tuple[str, float, float]) -> str:
 
 class ProviderBusy(Exception):
     """A provider answered but couldn't serve the request (rate limit, error page, malformed body)."""
+
+
+def _english(tags: dict[str, Any]) -> dict[str, Any]:
+    """OSM tags with the English name as the name, when the map has one ("Beijing Hanten" rather than "北京飯店"):
+    a traveller reading the plan, and the name check against a stop, both need a name they can read."""
+    en = (tags.get("name:en") or "").strip()
+    return {**tags, "name": en} if en else tags
 
 
 class Tools:
@@ -580,7 +609,16 @@ class Tools:
             try:
                 r = await self.client.get(
                     "https://nominatim.openstreetmap.org/search",
-                    params={"q": query, "format": "jsonv2", "limit": 1, "viewbox": box, "bounded": 1},
+                    # English names where the map has them: a stop's name is checked against the answer's, and
+                    # "明治神宮" shares no word with "Meiji Shrine" (Photon already asks for English).
+                    params={
+                        "q": query,
+                        "format": "jsonv2",
+                        "limit": 1,
+                        "viewbox": box,
+                        "bounded": 1,
+                        "accept-language": "en",
+                    },  # fmt: skip
                     timeout=httpx.Timeout(10, connect=5),
                 )
                 if r.status_code != 200:
@@ -774,7 +812,7 @@ class Tools:
                     r = await self.client.post(server, data={"data": query}, timeout=httpx.Timeout(7, connect=4))
                 if r.status_code == 200:
                     return [
-                        (el.get("tags") or {}, el.get("lat") or (el.get("center") or {}).get("lat"),
+                        (_english(el.get("tags") or {}), el.get("lat") or (el.get("center") or {}).get("lat"),
                          el.get("lon") or (el.get("center") or {}).get("lon"), f"{el.get('type')}/{el.get('id')}")
                         for el in r.json().get("elements", [])
                     ]  # fmt: skip
@@ -805,6 +843,7 @@ class Tools:
                             "viewbox": box,
                             "bounded": 1,
                             "extratags": 1,
+                            "accept-language": "en",
                         },
                         timeout=httpx.Timeout(10, connect=5),
                     )
@@ -879,6 +918,7 @@ class TripService(TripEcosystem, GuideMixin):
             remember(store)  # map lookups shared across server instances
         self.hub = Hub()
         self.live: LiteAPI | None = None  # live hotel prices, when a LiteAPI key is set (liteapi.py)
+        self.capacity: Capacity | None = None  # shared AI capacity (capacity.py); off until the app switches it on
 
     async def plan(
         self,
@@ -905,6 +945,10 @@ class TripService(TripEcosystem, GuideMixin):
             req = req.model_copy(update={"start_date": today})
         if party:
             req = req.model_copy(update={"party": party})
+        # What the request itself says, unless the traveller chose it explicitly (the quick planner sends both).
+        travellers = travellers or (int(req.people) if req.people else None)
+        if budget is None and req.budget_total:
+            budget, currency = req.budget_total, currency or req.budget_currency
         broad = (req.broad or "").strip()
         if not broad and req.country and _mentions(prompt, req.country) and not _mentions(prompt, req.destination):
             broad = req.country  # "3 days in Pakistan" read as Lahore without saying so: say so
