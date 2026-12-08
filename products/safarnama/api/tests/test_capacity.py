@@ -105,3 +105,51 @@ def test_reading_a_made_guide_costs_no_capacity(settings):
         trips.capacity = Capacity(trips.db, per_minute={"guide": 0})  # any model call would be refused
         r = c.post(f"/api/trips/{trip['id']}/guide", json={}, headers=h)
         assert r.status_code == 200  # the kept guide came back without asking the model
+
+
+def test_paid_model_and_env_raise_the_per_minute_limit(tmp_path, monkeypatch):
+    from appcore.docstore import DocStore
+    from safarnama.capacity import Busy, Capacity
+
+    paid = {"on": True}
+    cap = Capacity(DocStore(tmp_path / "cap.sqlite3", None), clock=lambda: 1000.0, relaxed=lambda: paid["on"])
+    for i in range(10):  # the free tier would stop at 3
+        cap.take("plan", f"person-{i}")
+    paid["on"] = False
+    with pytest.raises(Busy):
+        cap.take("plan", "someone-else")
+    monkeypatch.setenv("SAFARNAAMA_PLANS_PER_MINUTE", "40")
+    roomy = Capacity(DocStore(tmp_path / "cap2.sqlite3", None), clock=lambda: 1000.0)
+    for i in range(12):
+        roomy.take("plan", f"p{i}")
+
+
+def test_a_broken_paid_check_falls_back_to_the_free_limits(tmp_path):
+    from appcore.docstore import DocStore
+    from safarnama.capacity import Busy, Capacity
+
+    def boom():
+        raise RuntimeError("db down")
+
+    cap = Capacity(DocStore(tmp_path / "cap.sqlite3", None), clock=lambda: 1000.0, relaxed=boom)
+    for i in range(3):
+        cap.take("plan", f"p{i}")
+    with pytest.raises(Busy):
+        cap.take("plan", "p9")
+
+
+def test_the_busy_message_only_mentions_a_free_tier_when_it_is_one(tmp_path):
+    from appcore.docstore import DocStore
+    from safarnama.capacity import Busy, Capacity
+
+    paid = Capacity(DocStore(tmp_path / "p.sqlite3", None), per_minute={"plan": 1}, clock=lambda: 1000.0,
+                    relaxed=lambda: True, paid_per_minute={"plan": 1})  # fmt: skip
+    paid.take("plan", "a")
+    with pytest.raises(Busy) as busy:
+        paid.take("plan", "b")
+    assert "free" not in str(busy.value)
+    free = Capacity(DocStore(tmp_path / "f.sqlite3", None), per_minute={"plan": 1}, clock=lambda: 1000.0)
+    free.take("plan", "a")
+    with pytest.raises(Busy) as busy:
+        free.take("plan", "b")
+    assert "free AI tier" in str(busy.value)

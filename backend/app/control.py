@@ -56,8 +56,11 @@ class AIConfig(BaseModel):
     provider: Literal["groq", "anthropic"] = "groq"
     claude_model: Literal["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5"] = "claude-haiku-5-5"
     claude_effort: Literal["low", "medium", "high"] = "low"
-    monthly_budget_usd: float = Field(0.0, ge=0, le=500)  # a hard cap: past it, calls go back to the free tier
-    paid_for: list[Product] = Field(default_factory=lambda: ["tara"])  # which products may use the paid model
+    # A hard cap: past it, calls go back to the free tier. $15 a month is about 5,000 Safarnaama trips on Haiku 5.5.
+    monthly_budget_usd: float = Field(15.0, ge=0, le=500)
+    # Which products may use the paid model (Safarnaama: plan, re-plan, guide, companion and ideas; receipt photos
+    # stay on Groq, whose router reads images).
+    paid_for: list[Product] = Field(default_factory=lambda: ["tara", "safarnaama"])
 
     @model_validator(mode="after")
     def _paid_needs_budget(self) -> AIConfig:
@@ -150,16 +153,31 @@ class Control:
         d = self.store.get("spend", self._month()) or {}
         return {"month": self._month(), "usd": round(float(d.get("usd", 0)), 4), "calls": int(d.get("calls", 0)),
                 "input_tokens": int(d.get("input_tokens", 0)), "output_tokens": int(d.get("output_tokens", 0)),
-                "budget_fallbacks": int(d.get("budget_fallbacks", 0)), "errors": int(d.get("errors", 0))}  # fmt: skip
+                "budget_fallbacks": int(d.get("budget_fallbacks", 0)), "errors": int(d.get("errors", 0)),
+                "tasks": dict(d.get("tasks") or {})}  # fmt: skip
 
     def record(self, *, usd: float = 0, input_tokens: int = 0, output_tokens: int = 0, budget_fallback: bool = False,
-               error: bool = False) -> None:  # fmt: skip
+               error: bool = False, task: str | None = None) -> None:  # fmt: skip
         s = self.spend()
+        tasks = s["tasks"]
+        if task and not (budget_fallback or error):  # this month's paid spend per task ("tripweaver.plan": $0.41)
+            t = tasks.get(task) or {}
+            tasks[task] = {"usd": round(float(t.get("usd", 0)) + usd, 6), "calls": int(t.get("calls", 0)) + 1,
+                           "input_tokens": int(t.get("input_tokens", 0)) + input_tokens,
+                           "output_tokens": int(t.get("output_tokens", 0)) + output_tokens}  # fmt: skip
         self.store.put("spend", {
             "usd": s["usd"] + usd, "calls": s["calls"] + (0 if budget_fallback or error else 1),
             "input_tokens": s["input_tokens"] + input_tokens, "output_tokens": s["output_tokens"] + output_tokens,
             "budget_fallbacks": s["budget_fallbacks"] + int(budget_fallback), "errors": s["errors"] + int(error),
+            "tasks": tasks,
         }, id=self._month())  # fmt: skip
+
+    def paid_ready(self, product: str) -> bool:
+        """Whether this product's calls go to the paid provider right now (switched on, in scope, under budget, key
+        set). Safarnaama's shared-capacity limits follow it: a paid model isn't held to the free tier's per minute."""
+        ai = self.now().ai
+        return (ai.provider == "anthropic" and product in ai.paid_for and self.keys()["anthropic"]
+                and self.spend()["usd"] < ai.monthly_budget_usd)  # fmt: skip
 
     def keys(self) -> dict[str, bool]:
         import os
@@ -216,10 +234,13 @@ class SwitchableLLM:
         usage = getattr(client, "last_usage", None)
         i, o = int(getattr(usage, "input_tokens", 0) or 0), int(getattr(usage, "output_tokens", 0) or 0)
         if usage is not None:
-            self.control.record(usd=(i * prices[0] + o * prices[1]) / 1_000_000, input_tokens=i, output_tokens=o)
+            self.control.record(
+                usd=(i * prices[0] + o * prices[1]) / 1_000_000, input_tokens=i, output_tokens=o, task=self.task
+            )
         product, _, feature = self.task.partition(".")
         report_call({"at": dt.datetime.now(dt.UTC).isoformat(timespec="seconds"), "product": product,
                      "feature": feature or "default", "model": self.control.now().ai.claude_model, "outcome": outcome,
+                     "provider": "anthropic",
                      "error": None if outcome == "ok" else "paid_provider", "fallback": False, "attempts": 1,
                      "latency_ms": round((time.perf_counter() - started) * 1000), "input_tokens": i,
                      "output_tokens": o, "estimated": usage is None, "complexity": None})  # fmt: skip

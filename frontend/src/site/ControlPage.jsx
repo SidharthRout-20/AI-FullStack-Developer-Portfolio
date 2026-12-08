@@ -181,6 +181,27 @@ function Provider({ draft, data, set }) {
         <Stat k="Tokens in / out" v={`${spend.input_tokens.toLocaleString()} / ${spend.output_tokens.toLocaleString()}`} />
         <Stat k="Back to free tier" v={`${spend.budget_fallbacks} budget · ${spend.errors} errors`} />
       </dl>
+      {Object.keys(spend.tasks ?? {}).length > 0 && (
+        <details className="mt-3">
+          <summary className="cursor-pointer text-[12.5px] text-ink-300 hover:text-white">Paid spend by task this month</summary>
+          <table className="mt-2 w-full text-left text-[12px]">
+            <thead className="text-ink-500">
+              <tr><th className="py-1 font-medium">Task</th><th className="py-1 font-medium">Calls</th><th className="py-1 font-medium">Tokens in / out</th><th className="py-1 font-medium">USD</th></tr>
+            </thead>
+            <tbody>
+              {Object.entries(spend.tasks).sort((a, b) => b[1].usd - a[1].usd).map(([task, t]) => (
+                <tr key={task} className="border-t border-white/[0.05] text-ink-200">
+                  <td className="py-1">{task}</td>
+                  <td className="py-1 tabular-nums">{t.calls}</td>
+                  <td className="py-1 tabular-nums text-ink-400">{t.input_tokens.toLocaleString()} / {t.output_tokens.toLocaleString()}</td>
+                  <td className="py-1 tabular-nums">${t.usd.toFixed(t.usd < 0.01 ? 4 : 2)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <p className="mt-1 text-[11.5px] text-ink-500">Cost per Safarnaama trip (every call for one trip added up) is on the Quality page, under live traffic.</p>
+        </details>
+      )}
     </Panel>
   )
 }
