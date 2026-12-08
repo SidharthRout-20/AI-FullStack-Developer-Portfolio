@@ -30,7 +30,10 @@ import httpx
 
 from safarnama.evals.score import RUNS, golden, summarise
 
-ROOT = Path(__file__).resolve().parents[6]  # the repository (for its .env)
+# The repository root, for its .env: the nearest folder above with a .git (this repository on its own, or the
+# portfolio monorepo that also carries it). Never a folder outside the repository.
+HERE = Path(__file__).resolve()
+ROOT = next((p for p in HERE.parents if (p / ".git").exists()), HERE.parents[4])
 # Wikimedia asks API clients to say what they are (its robot policy refuses bare names); no personal details.
 UA = {
     "User-Agent": "SafarnaamaEval/1.0 (https://www.mediawiki.org/wiki/API:Etiquette; travel itinerary quality check) httpx"
