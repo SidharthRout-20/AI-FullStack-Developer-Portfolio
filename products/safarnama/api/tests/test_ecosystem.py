@@ -763,3 +763,14 @@ def test_place_search_stays_near_the_destination_and_is_shared_between_servers(t
     third.remember_in(store)
     assert asyncio.run(third.geocode_place("City Palace", near)) is None  # Photon and Nominatim both refused
     assert store.list("geo") and all(d["q"] != "city palace" for d in store.list("geo"))
+
+
+def test_the_geocoder_says_when_it_found_a_whole_country():
+    import asyncio
+
+    def handler(req):
+        return httpx.Response(200, json={"results": [{"name": "Pakistan", "country": "Pakistan", "latitude": 30.0,
+                                                      "longitude": 70.0, "feature_code": "PCLI", "population": 240000000}]})  # fmt: skip
+
+    hit = asyncio.run(_tools_with(handler).geocode_city("Pakistan", "Pakistan"))
+    assert hit["scope"] == "country" and hit["lat"] == 30.0

@@ -303,3 +303,136 @@ def test_the_guide_never_suggests_riding_or_watching_exploited_animals(settings)
         g = c.post(f"/api/trips/{trip['id']}/guide", json={}, headers=h).json()["guide"]
         names = [t["name"] for t in g["destinations"][0]["things"]]
         assert "Elephant Safari" not in names and "Tram 28 ride" in names
+
+
+# ── edge cases a friend hit on the live site: a whole country as the destination, a remote starting point ─────────
+class CountryLLM(LLM):
+    """Reads "3 days in Pakistan" the way the prompt asks: Lahore, with what was named kept as "broad"."""
+
+    def __init__(self, keep_country=False):
+        super().__init__()
+        self.keep_country = keep_country
+
+    async def complete(self, system, messages, *, short=False):
+        if "Extract a trip request" in system:
+            place = "Pakistan" if self.keep_country else "Lahore"
+            return json.dumps({**REQ, "destination": place, "country": "Pakistan", "broad": "Pakistan"})
+        if "travel guide" in system:
+            g = json.loads(json.dumps(GUIDE))
+            g["destinations"][0]["destination"] = "Lahore"
+            g["getting_there"] = [
+                {"mode": "flight", "what": "Bhubaneswar to Lahore with a change in Dubai, then taxi to the old city", "fare": {"min": 30000, "max": 45000}, "per": "person", "hours": 11},
+                {"mode": "train", "what": "Howrah-Lahore rail via New Delhi", "fare": {"min": 15000, "max": 22000}, "per": "person", "hours": 30},
+                {"mode": "bus", "what": "Bus to Amritsar, cross at Wagah", "fare": {"min": 8000, "max": 12000}, "per": "person", "hours": 40},
+            ]  # fmt: skip
+            return json.dumps(g)
+        return await super().complete(system, messages, short=short)
+
+
+class PakistanTools(Tools):
+    def __init__(self, country_centre=False):
+        self.country_centre = country_centre
+
+    async def geocode_city(self, name, country, region=None):
+        if name.startswith("Kalimela"):
+            return {"name": "Kalimela", "country": "India", "lat": 18.07, "lng": 81.75, "timezone": "Asia/Kolkata"}
+        hit = {"name": name, "country": "Pakistan", "lat": 31.55, "lng": 74.34, "timezone": "Asia/Karachi"}
+        return {**hit, "lat": 30.0, "lng": 70.0, "scope": "country"} if self.country_centre else hit
+
+
+def _plan(c, h, prompt):
+    r = c.post("/api/trips/plan", json={"prompt": prompt, "party": "couple"}, headers=h)
+    events = [ln for ln in r.text.splitlines() if ln.startswith(("event:", "data:"))]
+    return r.text, events
+
+
+def test_a_whole_country_is_planned_around_its_best_known_city_and_says_so(settings):
+    app = create_app(settings, llm_factory=lambda _: CountryLLM(), tools=PakistanTools())
+    with TestClient(app) as c:
+        h = owner(c)
+        text, _ = _plan(c, h, "3 days in Pakistan, from 2030-05-01, for a couple")
+        assert "Pakistan is a whole country: planning around Lahore" in text and "event: done" in text
+
+
+def test_a_country_centre_point_is_never_planned_around(settings):
+    """If the model keeps the country anyway, the map answers with its centre point: refuse with a clear way out."""
+    app = create_app(
+        settings, llm_factory=lambda _: CountryLLM(keep_country=True), tools=PakistanTools(country_centre=True)
+    )
+    with TestClient(app) as c:
+        h = owner(c)
+        text, _ = _plan(c, h, "3 days in Pakistan, from 2030-05-01, for a couple")
+        assert "event: error" in text and "is a whole country" in text and "event: done" not in text
+
+
+def test_a_restricted_border_loses_its_invented_overland_routes_and_warns(settings):
+    app = create_app(settings, llm_factory=lambda _: CountryLLM(), tools=PakistanTools())
+    with TestClient(app) as c:
+        h = owner(c)
+        trip = c.post("/api/trips", json={"destinations": [{"name": "Lahore", "country": "Pakistan", "days": 2}],
+                                          "start_date": "2030-05-01"}, headers=h).json()  # fmt: skip
+        g = c.post(f"/api/trips/{trip['id']}/guide", json={"origin": "Kalimela, Malkangiri"}, headers=h).json()["guide"]
+        assert [w["mode"] for w in g["getting_there"]] == ["flight"]  # the invented train and bus are gone
+        assert g["border"]["level"] == "warn" and "India and Pakistan" in g["border"]["note"]
+
+
+def test_any_other_border_gets_a_visa_note_and_a_home_trip_none(settings):
+    from safarnama import guide as tg
+
+    data = {"getting_there": [{"mode": "train", "what": "Eurostar"}]}
+    tg.border(data, "United Kingdom", "France")
+    assert data["border"]["level"] == "info" and "visa" in data["border"]["note"] and data["getting_there"]
+    tg.border(data, "India", "India")
+    assert data["border"] is None
+    tg.border(data, "UK", "United Kingdom")  # the same country under another name
+    assert data["border"] is None
+
+
+class RenamingTools(Tools):
+    """A map that answers every search with its own name for the place."""
+
+    async def geocode_place(self, query, near):
+        hit = await super().geocode_place(query, near)
+        return hit and {**hit, "name": f"{query} (map name)"}
+
+
+def test_a_planned_stop_keeps_its_own_name_whatever_the_map_calls_it(settings):
+    app = create_app(settings, llm_factory=lambda _: LLM(), tools=RenamingTools())
+    with TestClient(app) as c:
+        h = owner(c)
+        r = c.post("/api/trips/plan", json={"prompt": "2 days in Lisbon from 2030-05-01", "party": "couple"}, headers=h)
+        trip = json.loads(
+            next(ln for ln in r.text.split("event: done", 1)[1].splitlines() if ln.startswith("data:"))[5:]
+        )["trip"]
+        names = [a["name"] for d in trip["days"] for a in d["activities"]]
+        assert "Castelo de São Jorge" in names and not any("(map name)" in n for n in names)
+
+
+def test_a_shared_word_for_the_kind_of_place_is_no_match():
+    from safarnama import stops
+
+    assert not stops.related(
+        "Kashyap Ashram private bus stop", "Chandrashila Ashram", "Visit Chandrashila Ashram", town="Rishikesh"
+    )
+    assert stops.related(
+        "Parmarth Niketan", "Parmarth Niketan Ashram", "Evening aarti at Parmarth Niketan", town="Rishikesh"
+    )
+
+
+class QuietCountryLLM(CountryLLM):
+    """Reads "Pakistan" as Lahore but forgets to say what was named."""
+
+    async def complete(self, system, messages, *, short=False):
+        if "Extract a trip request" in system:
+            return json.dumps({**REQ, "destination": "Lahore", "country": "Pakistan"})
+        return await super().complete(system, messages, short=short)
+
+
+def test_the_country_note_shows_even_when_the_model_forgets_to_say_it(settings):
+    app = create_app(settings, llm_factory=lambda _: QuietCountryLLM(), tools=PakistanTools())
+    with TestClient(app) as c:
+        text, _ = _plan(c, owner(c), "3 days in Pakistan, from 2030-05-01, for a couple")
+        assert "Pakistan is a whole country: planning around Lahore" in text
+    from safarnama.service import _mentions
+
+    assert _mentions("3 days in Goa, India", "Goa") and not _mentions("3 days in Goa", "Go")

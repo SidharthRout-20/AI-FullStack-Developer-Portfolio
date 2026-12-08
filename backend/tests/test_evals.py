@@ -119,3 +119,45 @@ def test_a_run_stored_under_the_old_scoring_is_shown_as_not_measured(client):
     assert persona["trend"] is None
     hist = client.get("/api/evals/history", params={"suite": "tara.persona"}).json()["runs"]
     assert hist[0]["value"] is None and hist[0]["status"] == "unmeasured"
+
+
+def test_no_model_eval_case_is_copied_from_taras_own_prompt():
+    """A labelled case that Tara's router prompt already contains (or nearly: three distinctive words in a row) tests
+    memory, not understanding. Common phrasing ("set a timer", "where did I") is allowed."""
+    import re
+    from pathlib import Path
+
+    from app import evals
+
+    prompt = " ".join(
+        re.findall(r"[a-z0-9%]+", (Path(evals.__file__).parent / "keeper" / "agent.py").read_text("utf-8").lower())
+    )
+    common = {"set a timer", "where did i", "i don t", "a 20 minute"}
+    stop = {
+        "a",
+        "an",
+        "the",
+        "to",
+        "my",
+        "i",
+        "is",
+        "in",
+        "on",
+        "of",
+        "at",
+        "for",
+        "me",
+        "and",
+        "it",
+        "that",
+        "what",
+        "s",
+    }
+    leaks = []
+    for inp, _ in [*evals.ROUTING, *evals.EMOTION, *evals.PERSONA]:
+        w = re.findall(r"[a-z0-9%]+", inp.lower())
+        for i in range(len(w) - 2):
+            g = " ".join(w[i : i + 3])
+            if g not in common and sum(x not in stop for x in w[i : i + 3]) >= 2 and f" {g} " in f" {prompt} ":
+                leaks.append((inp, g))
+    assert not leaks, leaks

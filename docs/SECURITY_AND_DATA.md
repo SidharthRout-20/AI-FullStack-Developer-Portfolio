@@ -90,7 +90,7 @@ the browser, logged, or returned (a security control checks every public respons
 | HTTPS only, HSTS (2 years, preload) | Vercel edge, both projects | HTTP answers 308 to HTTPS |
 | CORS allow-list, never credentials | `backend/app/main.py` | Other origins get no `Access-Control-Allow-Origin`; preflight from them fails |
 | API security headers | `appcore.security.SecurityHeadersMiddleware` | `nosniff`, referrer policy, `default-src 'none'; frame-ancestors 'none'` CSP, `no-store`, `X-Frame-Options: DENY` |
-| Site security headers | `frontend/vercel.json` | `nosniff`, referrer policy, `X-Frame-Options: DENY`, permissions policy, COOP; a Content-Security-Policy in **report-only** mode (scripts only from the site, connections only to the API and the sign-in service) |
+| Site security headers | `frontend/vercel.json` | `nosniff`, referrer policy, `X-Frame-Options: DENY`, permissions policy, COOP; an enforced Content-Security-Policy (scripts only from the site, no inline scripts, connections only to the API and the sign-in service). It ran report-only first: every main page in both skins, trip pages with maps and hotel photos, and the start of Google sign-in reported nothing it would block (the one report, zod's `Function('')` probe, is caught by zod, which then runs without it) |
 | Production mode | `CoreSettings.is_production` | On Vercel production the interactive API docs and schema are hidden |
 | Rate limits | `slowapi` on every costly or abusable endpoint | e.g. indexing 5/min, readiness 20/min, trip planning 6/min (verified live: the 21st readiness request in a minute gets 429) |
 | Input limits | Pydantic models with bounded fields | Oversized input is refused before any model sees it |
@@ -115,8 +115,7 @@ The Quality page's **security suite** exercises 13 of these against the running 
 | Limit | Why it is like this | Next step |
 | --- | --- | --- |
 | Rate limits are counted per serverless instance | slowapi keeps counters in memory | A shared counter (Upstash Redis has a free tier) makes limits global |
-| The site's CSP is report-only | Rolled out safely: violations show in the browser console without breaking the site | Check the live site's console for reports, then switch the header to enforce |
 | Tara's chats don't follow a signed-in person to another device | Transcripts are kept off the server on purpose | Opt-in sync for signed-in accounts, deletable in one place |
 | Progress ticks (CodeLens week plan, Safarnaama day parts) are per device | Small UI state | Store them with the repo or trip for signed-in people |
-| Tokens and the owner key are in localStorage | Simple, works without cookies across two domains | Enforcing the CSP removes most of the XSS risk to them |
+| Tokens and the owner key are in localStorage | Simple, works without cookies across two domains | The enforced CSP blocks injected and third-party scripts, the usual way such tokens are stolen; httpOnly cookies on one domain would remove the rest |
 | No one-click "delete all my data" | Each item can be deleted where it is | One endpoint per identity that deletes across products |

@@ -116,11 +116,17 @@ export function QualityPage() {
   const summary = useMemo(() => {
     const of = (kind) => shown.filter((s) => s.kind === kind).map((s) => results[s.id]).filter((r) => r?.value != null)
     const avg = (rs) => (rs.length ? rs.reduce((a, r) => a + r.value, 0) / rs.length : null)
+    // Model evals: one pooled score over the cases the model actually answered, and how many of all cases that is
+    // (a suite where the free tier refused some cases can't look as complete as one where it answered them all).
+    const models = of('model')
+    const answered = models.reduce((n, r) => n + (r.measured ?? r.total), 0)
+    const right = models.reduce((n, r) => n + r.passed, 0)
+    const cases = shown.filter((s) => s.kind === 'model').reduce((n, s) => n + s.size, 0)
     const all = shown.map((s) => results[s.id]).filter(Boolean)
     const last = all.map((r) => r.ran_at).sort().at(-1)
     const lat = of('model').map((r) => r.extra?.p95_ms).filter(Boolean)
     const sec = results['platform.security']
-    return { app: avg(of('app')), model: avg(of('model')), cases: shown.reduce((n, s) => n + s.size, 0), last, p95: lat.length ? Math.max(...lat) : null, security: sec?.value ?? null, securityOf: sec ? `${sec.passed}/${sec.total} controls` : 'run the app checks' }
+    return { app: avg(of('app')), model: answered ? right / answered : null, modelOf: answered ? `${right}/${answered} answered right · ${answered} of ${cases} cases measured` : 'live model, labelled sets', cases: shown.reduce((n, s) => n + s.size, 0), last, p95: lat.length ? Math.max(...lat) : null, security: sec?.value ?? null, securityOf: sec ? `${sec.passed}/${sec.total} controls` : 'run the app checks' }
   }, [shown, results])
 
   return (
@@ -147,7 +153,7 @@ export function QualityPage() {
           </div>
           <div className="ml-auto flex flex-wrap gap-2">
             <button type="button" disabled={!!busy} onClick={() => void run(false)} className="inline-flex items-center gap-2 rounded-full border border-white/15 bg-white/[0.04] px-4 py-2 text-[13.5px] font-semibold text-white hover:bg-white/[0.08] disabled:opacity-50">
-              {busy === 'app' ? <LoaderCircle className="size-4 animate-spin" /> : <Play className="size-4" />} Run app checks
+              {busy === 'app' ? <LoaderCircle className="size-4 animate-spin" /> : <Play className="size-4" />} Run regression checks
             </button>
             <button type="button" disabled={!!busy} onClick={() => void run(true)} className="inline-flex items-center gap-2 rounded-full bg-gradient-to-r from-cyan-400 to-violet-500 px-4 py-2 text-[13.5px] font-semibold text-white shadow-lg disabled:opacity-50">
               {busy === 'model' ? <LoaderCircle className="size-4 animate-spin" /> : <Bot className="size-4" />} Run with live model
@@ -164,8 +170,8 @@ export function QualityPage() {
         {error && <p className="mt-3 rounded-xl border border-rose-400/20 bg-rose-400/[0.06] px-4 py-2 text-[13px] text-rose-200">{error}</p>}
 
         <section className="mt-6 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
-          <Stat icon={ShieldCheck} label="App checks passing" value={pct(summary.app)} tone={tone(summary.app)} hint="deterministic suites" />
-          <Stat icon={Bot} label="Model eval score" value={pct(summary.model)} tone={tone(summary.model)} hint="live model, labelled sets" />
+          <Stat icon={ShieldCheck} label="Regression checks passing" value={pct(summary.app)} tone={tone(summary.app)} hint="written with the code: 100% is the expected state" />
+          <Stat icon={Bot} label="Model eval score" value={pct(summary.model)} tone={tone(summary.model)} hint={summary.modelOf} />
           <Stat icon={Timer} label="Slowest p95 in evals" value={summary.p95 ? `${(summary.p95 / 1000).toFixed(1)} s` : '—'} tone="text-white" hint="per request, measured in the run" />
           <Stat icon={Lock} label="Security controls" value={pct(summary.security)} tone={tone(summary.security)} hint={summary.securityOf} />
           <Stat icon={Activity} label="Last run" value={ago(summary.last)} tone="text-white" hint={`${summary.cases} labelled cases in ${shown.length} suites`} />
@@ -185,8 +191,8 @@ export function QualityPage() {
         <Standards />
 
         <section className="mt-10 grid gap-4 text-[13px] text-ink-400 md:grid-cols-3">
-          <Note icon={FlaskConical} title="App checks">Run the real code paths (search, parsers, rules, action builders) on small labelled sets. Deterministic, free and safe to run any time.</Note>
-          <Note icon={Cpu} title="Model evals">Call the live model through the same router the products use, on labelled sets, and record latency, fallbacks and errors from that run.</Note>
+          <Note icon={FlaskConical} title="Regression checks">Run the real code paths (search, parsers, rules, action builders, security controls) on small labelled sets written alongside the code. They catch breakage, so 100% is the expected state, not a benchmark. Security controls run inside the app, not through the hosting network.</Note>
+          <Note icon={Cpu} title="Model evals">Call the live model through the same router the products use, on labelled cases that never appear in its prompts (a test checks this). A refused call is "not measured", never scored. Where close answers count as right, the card says so and shows strict accuracy too.</Note>
           <Note icon={ShieldCheck} title="Honest by design">Sets are small and say so: a starting point, not a benchmark. Results are stored with their date; nothing here is typed in by hand.</Note>
         </section>
       </main>
@@ -229,7 +235,7 @@ function SuiteCard({ s, r }) {
         <div className="min-w-0 flex-1">
           <p className="flex flex-wrap items-center gap-1.5 text-[11.5px]">
             <span className="rounded-full bg-white/[0.06] px-2 py-0.5 text-ink-300">{NAME[s.product]}</span>
-            <span className={`rounded-full px-2 py-0.5 ${s.kind === 'model' ? 'bg-violet-400/15 text-violet-200' : 'bg-cyan-400/10 text-cyan-200'}`}>{s.kind === 'model' ? 'Model eval' : 'App check'}</span>
+            <span className={`rounded-full px-2 py-0.5 ${s.kind === 'model' ? 'bg-violet-400/15 text-violet-200' : 'bg-cyan-400/10 text-cyan-200'}`}>{s.kind === 'model' ? 'Model eval' : 'Regression check'}</span>
           </p>
           <h2 className="mt-1.5 text-[16px] font-semibold text-white">{s.title}</h2>
           <p className="mt-0.5 text-[12.5px] text-ink-400">{s.description}</p>
@@ -242,6 +248,7 @@ function SuiteCard({ s, r }) {
         {r?.status === 'unmeasured' && <Item k="Status" v={r.note ?? 'Not measured: the model was unavailable (free-tier limit). Nothing was scored.'} />}
         <Item k="Last run" v={r ? ago(r.ran_at) : 'not run yet'} />
         {extra.ci95 && <Item k="95% interval" v={`${pct(extra.ci95[0])} – ${pct(extra.ci95[1])}`} />}
+        {extra.strict != null && <Item k="Strict (exact label)" v={pct(extra.strict)} />}
         {extra.macro_f1 != null && <Item k="Macro-F1" v={pct(extra.macro_f1)} />}
         {extra.hit_at_1 != null && <Item k="Top hit (hit@1)" v={pct(extra.hit_at_1)} />}
         {extra.mrr_at_10 != null && <Item k="MRR@10 · nDCG@3" v={`${extra.mrr_at_10.toFixed(2)} · ${extra.ndcg_at_3.toFixed(2)}`} />}

@@ -114,6 +114,7 @@ function guideSections(g, est) {
     })),
     there: (g.getting_there ?? []).map((w) => `${w.mode}${w.hours ? ` (about ${w.hours} h)` : ''}: ${rangeText(w.fare, cur, ' a person')}`),
     origin: g.origin,
+    border: g.border?.note ?? null,
   }
 }
 
@@ -176,7 +177,7 @@ export function buildTripPack(data, generatedAt = new Date()) {
       }
       if (d.around.length || d.tips.length) h.push(`<h3>Getting around ${esc(d.name)}</h3><ul>${[...d.around, ...d.tips].map((x) => `<li>${esc(x)}</li>`).join('')}</ul>`)
     }
-    if (g.there.length) h.push(`<h3>Getting there from ${esc(g.origin ?? '')}</h3><ul>${g.there.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>`)
+    if (g.there.length || g.border) h.push(`<h3>Getting there from ${esc(g.origin ?? '')}</h3>${g.border ? `<p><strong>${esc(g.border)}</strong></p>` : ''}<ul>${g.there.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>`)
   }
 
   if (s.stays.length) {

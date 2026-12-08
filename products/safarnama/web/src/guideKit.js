@@ -83,11 +83,54 @@ export function fitsLevel(place, level) {
 }
 
 const core = (s) => String(s ?? '').toLowerCase().replace(/\([^)]*\)/g, '').replace(/\s+/g, ' ').trim()
-const nearM = (a, b) => {
+/** Metres between two points ({lat, lng}), good enough at city scale. */
+export const nearM = (a, b) => {
   const r = Math.PI / 180
   const x = (b.lng - a.lng) * r * Math.cos(((a.lat + b.lat) / 2) * r)
   const y = (b.lat - a.lat) * r
   return Math.hypot(x, y) * 6371000
+}
+
+// Words that say what kind of stay it is, not which one ("Hotel Kalyan" and "Kalyan Hotel & Resort" are one place).
+const STAY_WORDS = new Set(['hotel', 'hotels', 'resort', 'resorts', 'inn', 'guest', 'house', 'guesthouse', 'homestay', 'home', 'stay', 'hostel',
+  'the', 'and', 'by', 'a', 'of', 'at', 'residency', 'suites', 'lodge', 'boutique', 'cottage', 'cottages', 'villa', 'apartments'])  // prettier-ignore
+const stayWords = (s) => (String(s ?? '').normalize('NFKD').replace(/[̀-ͯ]/g, '').toLowerCase().match(/[a-z0-9]+/g) ?? [])
+  .filter((w) => !STAY_WORDS.has(w))
+
+/** The same place to stay from two sources: within ~300 m, and the names share a distinctive word. */
+export function sameStay(mapped, hotel) {
+  if (mapped?.lat == null || hotel?.lat == null || nearM(mapped, hotel) > 300) return false
+  const a = new Set(stayWords(mapped.name))
+  return stayWords(hotel.name).some((w) => a.has(w))
+}
+
+/**
+ * One list of places to stay: the places on the map (OpenStreetMap, free, small homestays included) with each live
+ * hotel price (LiteAPI) put on the place it belongs to; live hotels the map doesn't have are added. Each entry:
+ * the mapped fields, `live` (the priced offer or null), `level` (from its price a night) and `distance_m` from the
+ * centre of the plan.
+ */
+export function mergeStays(places = [], hotels = [], centre = null, tiers = null) {
+  const used = new Set()
+  const out = places.map((p) => {
+    const i = hotels.findIndex((h, j) => !used.has(j) && sameStay(p, h))
+    if (i < 0) return { ...p, key: `map-${p.osm_id ?? p.name}-${p.lat}`, live: null, level: null }
+    used.add(i)
+    return { ...p, key: `map-${p.osm_id ?? p.name}-${p.lat}`, live: hotels[i], level: levelFor(hotels[i].per_night, tiers) }
+  })
+  hotels.forEach((h, j) => {
+    if (used.has(j)) return
+    const distance = centre && h.lat != null ? Math.round(nearM(centre, h)) : null
+    out.push({ key: `live-${h.id}`, name: h.name, group: 'stay', category: 'hotel', stars: h.stars || null, lat: h.lat, lng: h.lng,
+      distance_m: distance, live: h, level: levelFor(h.per_night, tiers) })  // prettier-ignore
+  })
+  return out
+}
+
+/** Bookable at the chosen level first, then bookable at other levels (cheapest first), then the rest by distance. */
+export const stayOrder = (tier) => (a, b) => {
+  const rank = (x) => (x.live ? (x.level === tier ? 0 : 1) : 2)
+  return rank(a) - rank(b) || (a.live && b.live ? a.live.per_night - b.live.per_night : (a.distance_m ?? 9e9) - (b.distance_m ?? 9e9))
 }
 
 /**

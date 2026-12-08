@@ -73,6 +73,7 @@ class TripRequest(Lenient):
     travellers: str | None = Field(None, max_length=80)
     party: Literal["solo", "couple", "family", "friends", "group"] | None = None
     legs: list[Leg] = Field(default_factory=list, max_length=4)
+    broad: str | None = Field(None, max_length=80)  # a whole country or big region the traveller named
 
     @field_validator("party", mode="before")
     @classmethod
@@ -285,7 +286,13 @@ UNDERSTAND_SYSTEM = """Extract a trip request as JSON: {"destination": str (city
 "interests": [str], "pace": "relaxed"|"balanced"|"packed", "travellers": str|null,
 "party": "solo"|"couple"|"family"|"friends"|"group"|null,
 "legs": [{"destination": str, "country": str|null, "region": str|null, "days": int}] (ONLY when several cities are requested, in order;
-otherwise [])}. Today is {today}."""
+otherwise []),
+"broad": str|null}. Today is {today}.
+If the traveller names a whole COUNTRY (e.g. "Pakistan", "Japan", "Vietnam") or a very large region (e.g. "Rajasthan",
+"Kerala", "Scandinavia") instead of a city or town, choose for them: destination = the best-known city to visit there
+for that many days (for 5+ days you may add legs with a second well-known city), country = that country, and
+"broad" = exactly what they named. Small places people visit as a whole (Goa, Bali, Maldives as "Malé", Singapore,
+Coorg) are fine as they are; then "broad" is null."""
 
 PLAN_SYSTEM = """You are an expert local travel planner. Plan a realistic day-by-day itinerary using REAL, existing,
 well-known places in the destination (exact names that a map search will find). Group nearby places on the same day,
@@ -375,6 +382,20 @@ def region_match(region: str, x: dict[str, Any]) -> bool:
     )
 
 
+def _mentions(text: str, name: str) -> bool:
+    """Whether `text` names `name` as a word (accents and case aside)."""
+    return bool(name.strip()) and re.search(rf"\b{re.escape(_fold(name))}\b", _fold(text)) is not None
+
+
+def _city(x: dict[str, Any]) -> dict[str, Any]:
+    """An Open-Meteo result as a destination; "scope": "country" when it is a whole country (GeoNames PCL*)."""
+    out = {"name": x["name"], "country": x.get("country"), "lat": x["latitude"], "lng": x["longitude"],
+           "timezone": x.get("timezone")}  # fmt: skip
+    if str(x.get("feature_code") or "").startswith("PCL"):
+        out["scope"] = "country"
+    return out
+
+
 def _significant(x: dict[str, Any]) -> bool:
     """A city or town people travel to, not a hamlet that shares the name: a capital or seat, or 5,000+ people."""
     code = str(x.get("feature_code") or "")
@@ -455,19 +476,13 @@ class Tools:
         if region:
             local = [x for x in results if _same(name, x.get("name")) and region_match(region, x)]
             if local:
-                x = _pick([y for y in local if _significant(y)] or local, name)
-                return {"name": x["name"], "country": x.get("country"), "lat": x["latitude"], "lng": x["longitude"],
-                        "timezone": x.get("timezone")}  # fmt: skip
+                return _city(_pick([y for y in local if _significant(y)] or local, name))
         good = [x for x in results if _same(name, x.get("name")) and _significant(x)]
         if good:
-            x = _pick(good, name)
-            return {"name": x["name"], "country": x.get("country"), "lat": x["latitude"], "lng": x["longitude"],
-                    "timezone": x.get("timezone")}  # fmt: skip
+            return _city(_pick(good, name))
         if hit := await self._nominatim_city(name, country, region):
             return hit
-        x = results[0] if results else None  # last resort, still in the right country
-        return {"name": x["name"], "country": x.get("country"), "lat": x["latitude"], "lng": x["longitude"],
-                "timezone": x.get("timezone")} if x else None  # fmt: skip
+        return _city(results[0]) if results else None  # last resort, still in the right country
 
     async def _nominatim_city(self, name: str, country: str | None, region: str | None = None) -> dict[str, Any] | None:
         query = ", ".join(x for x in (name, region, country) if x)
@@ -488,8 +503,11 @@ class Tools:
             got_country = (row.get("address") or {}).get("country")
             if country and not same_country(country, got_country):
                 continue
-            return {"name": name.strip().title() if name.islower() else name.strip(), "country": got_country or country,
-                    "lat": float(row["lat"]), "lng": float(row["lon"]), "timezone": None}  # fmt: skip
+            out = {"name": name.strip().title() if name.islower() else name.strip(), "country": got_country or country,
+                   "lat": float(row["lat"]), "lng": float(row["lon"]), "timezone": None}  # fmt: skip
+            if row.get("addresstype") == "country" or row.get("type") == "country":
+                out["scope"] = "country"
+            return out
         return None
 
     async def geocode_place(self, query: str, near: tuple[float, float]) -> dict[str, Any] | None:
@@ -510,8 +528,8 @@ class Tools:
                 hit = await self._photon(query, near)
                 answered = True
             except (httpx.HTTPError, ProviderBusy) as e:
-                logger.info("Photon unavailable (%s); using Nominatim for 10 minutes", e.__class__.__name__)
-                self._photon_down_until = time.monotonic() + 600
+                logger.info("Photon unavailable (%s: %s); using Nominatim for a minute", e.__class__.__name__, e)
+                self._photon_down_until = time.monotonic() + 60
                 refused = True
         if hit is None:
             try:
@@ -887,11 +905,18 @@ class TripService(TripEcosystem, GuideMixin):
             req = req.model_copy(update={"start_date": today})
         if party:
             req = req.model_copy(update={"party": party})
+        broad = (req.broad or "").strip()
+        if not broad and req.country and _mentions(prompt, req.country) and not _mentions(prompt, req.destination):
+            broad = req.country  # "3 days in Pakistan" read as Lahore without saying so: say so
+        if broad and broad.lower() == req.destination.strip().lower():
+            broad = ""  # the model kept the country itself: the map check below catches it
         yield step(
             "understand",
-            f"{req.days} days in {req.destination} · {req.pace}"
+            (f"{broad} is a whole {'country' if req.country and same_country(broad, req.country) else 'region'}: "
+             f"planning around {req.destination} · " if broad else "")
+            + f"{req.days} days in {req.destination} · {req.pace}"
             + (f" · from {req.start_date}" if req.start_date else ""),
-        )
+        )  # fmt: skip
 
         legs = req.stops()
         req = req.model_copy(update={"days": sum(leg.days for leg in legs)})
@@ -901,6 +926,10 @@ class TripService(TripEcosystem, GuideMixin):
             place = await self.tools.geocode_city(leg.destination, leg.country, region=leg.region)
             if place is None:
                 raise HTTPException(422, f"Couldn't find “{leg.destination}” on the map.")
+            if place.get("scope") == "country":
+                # A country's centre point is no place to plan a day around (Pakistan's is open country).
+                raise HTTPException(422, f"“{leg.destination}” is a whole country. Pick a city or town in it, for "
+                                         f"example “Lahore, Pakistan” instead of “Pakistan”.")  # fmt: skip
             destinations.append({**place, "id": new_id(), "start_day": first_day, "end_day": first_day + leg.days - 1})
             first_day += leg.days
         city = destinations[0]
@@ -997,14 +1026,27 @@ class TripService(TripEcosystem, GuideMixin):
             if stops.placeless(a.name):  # "Breakfast at your stay", "Drive to…": part of the day, not a place
                 return {**a.model_dump(), "id": new_id(), "votes": {}, "lat": None, "lng": None, "label": None,
                         "placeless": True}  # fmt: skip
-            for query in stops.place_queries(a.name, a.place_query, city):
+            queries = [stops.core_name(a.name), *stops.place_queries(a.name, a.place_query, city)]
+            for query in list(dict.fromkeys(q for q in queries if len(q) >= 4))[:5]:
                 try:
-                    hit = await self.tools.geocode_place(query, near)
+                    got = await self.tools.geocode_place(query, near)
                 except Exception:  # noqa: BLE001
                     logger.info("geocode failed for one stop")
-                if hit is not None:
+                    got = None
+                # only an answer that shares a place word with the stop (never a railway "near" the rapids)
+                if (
+                    got
+                    and got.get("lat") is not None
+                    and stops.related(got.get("name") or got.get("label"), a.name, a.place_query, town=city)
+                ):
+                    hit = got
                     break
-            return {**a.model_dump(), "id": new_id(), "votes": {}, **(hit or {"lat": None, "lng": None, "label": None})}
+            found = (
+                {"lat": hit["lat"], "lng": hit["lng"], "label": hit.get("label")}
+                if hit
+                else {"lat": None, "lng": None, "label": None}
+            )
+            return {**a.model_dump(), "id": new_id(), "votes": {}, **found}  # the stop keeps its own name
 
         out = []
         for d in days:

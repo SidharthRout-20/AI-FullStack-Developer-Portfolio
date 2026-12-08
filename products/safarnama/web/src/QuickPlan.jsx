@@ -9,10 +9,11 @@
  */
 import { ArrowLeft, Baby, CalendarDays, Check, Dices, Heart, MapPin, Plus, RefreshCw, Search, Sparkles, User, Users, Wand2 } from 'lucide-react'
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { navigate } from '@appcore/web/router'
 import { errorText } from '@appcore/web/http'
-import { Button, ErrorNote, inputClass, Steps } from '@appcore/web/ui'
+import { Button, ErrorNote, inputClass } from '@appcore/web/ui'
+import { JourneyLoader, packIdeas, packingWithPicks } from './Journey'
 import { tripApi, trips as tripsApi } from './api'
 import { appPath } from './base'
 import { PhotoCredit, photoFor } from './Visuals'
@@ -36,7 +37,7 @@ export function usePlanStream() {
   const [steps, setSteps] = useState([])
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(null)
-  const run = async (prompt, choices = {}) => {
+  const run = async (prompt, choices = {}, onDone = null) => {
     setBusy(true)
     setError(null)
     setSteps([{ name: 'understand', detail: 'reading your request…', done: false }])
@@ -52,7 +53,9 @@ export function usePlanStream() {
           // A server that doesn't take a budget while planning yet still keeps it: set it on the new trip.
           const t = ev.trip
           const keepBudget = choices.budget && t.budget?.total == null ? tripApi(t.id).update({ budget: choices.budget, currency: choices.currency }).catch(() => null) : null
-          void Promise.resolve(keepBudget).then(() => navigate(appPath(`/${t.id}`)))
+          // Anything to add to the new trip (the packing picks) gets a few seconds; the trip opens either way.
+          const extra = onDone ? Promise.race([Promise.resolve(onDone(t)).catch(() => null), new Promise((r) => setTimeout(r, 6000))]) : null
+          void Promise.all([keepBudget, extra]).then(() => navigate(appPath(`/${t.id}`)))
         }
         else if (ev.event === 'error') setError(String(ev.message))
       })
@@ -97,6 +100,18 @@ export function QuickPlan() {
   const personal = usePersonal()
   const currency = useMemo(() => homeCurrency() ?? 'INR', [])
   const plan = usePlanStream()
+  // "Pack while you wait": what the traveller taps during planning goes onto the new trip's packing list.
+  const [packed, setPacked] = useState([])
+  const packedRef = useRef(packed)
+  useEffect(() => {
+    packedRef.current = packed
+  }, [packed])
+  const addPacking = async (t) => {
+    if (!packedRef.current.length) return
+    const api = tripApi(t.id)
+    const withList = await api.packing()
+    await api.setChecklists(packingWithPicks(withList.checklists ?? [], packedRef.current))
+  }
 
   const go = (n) => {
     setDir(n > step ? 1 : -1)
@@ -118,7 +133,7 @@ export function QuickPlan() {
       party,
       travellers: PARTIES.find((p) => p.id === party)?.travellers,
       ...(Number(budget) > 0 ? { budget: Number(budget), currency } : {}),
-    })
+    }, addPacking)
   }
   const toggle = (list, set, id) => set(list.includes(id) ? list.filter((x) => x !== id) : [...list, id])
 
@@ -129,12 +144,8 @@ export function QuickPlan() {
   if (plan.busy || plan.steps.length > 0) {
     return (
       <section className="ui-card rounded-3xl border border-white/[0.07] bg-ink-900/60 p-5 sm:p-7">
-        <p className="text-[13px] text-ink-400">Planning</p>
-        <h2 className="pc-head mt-0.5 text-2xl font-semibold tracking-tight text-white">
-          {when?.days} days in {dest?.name}
-        </h2>
-        <p className="mt-1 text-[13px] text-ink-400">{when?.range} · {PARTIES.find((p) => p.id === party)?.label}</p>
-        <div className="mt-5"><Steps steps={plan.steps} active={plan.busy} /></div>
+        <JourneyLoader steps={plan.steps} busy={plan.busy} title={`${when?.days} days in ${dest?.name}`} from={origin.trim().split(',')[0]} to={dest?.name}
+          subtitle={`${when?.range} · ${PARTIES.find((p) => p.id === party)?.label}`} ideas={packIdeas(dest)} packed={packed} setPacked={setPacked} />
         <div className="mt-3"><ErrorNote message={plan.error} /></div>
         {!plan.busy && plan.error && (
           <div className="mt-3 flex gap-2">

@@ -101,6 +101,11 @@ def same_place(wanted: str, found: str | None) -> bool:
     return sum(1 for w in key if w in got) / len(key) >= 0.6
 
 
+# Words for the kind of place, not which one: "Chandrashila Ashram" and "Kashyap Ashram bus stop" are different places.
+_PLACE_TYPES = {"ashram", "temple", "mandir", "math", "ghat", "ghats", "market", "bazaar", "bazar", "fort", "palace", "museum",
+                "park", "garden", "gardens", "lake", "beach", "church", "mosque", "masjid", "gurudwara", "gate", "station",
+                "stop", "bus", "road", "street", "square", "bridge", "point", "hill", "hills", "falls", "camp", "resort",
+                "village", "city", "old", "new", "national", "sanctuary", "reserve", "monastery", "cave", "caves"}  # fmt: skip
 # What a traveller does there, not where: "Lakshman Jhula Walk" and a hostel in town share no place word.
 _DOING_WORDS = {"visit", "walk", "tour", "trek", "hike", "session", "explore", "exploration", "local", "day", "trip",
                 "ride", "class", "experience", "evening", "morning", "sunset", "sunrise", "view", "try", "see", "with",
@@ -111,7 +116,7 @@ def related(found: str | None, *names: str | None, town: str = "") -> bool:
     """Whether a map result has anything to do with a thing to do: it shares at least one distinctive word with the
     place or the activity's name (the town's own name doesn't count). Rejects "a railway line near the rapids"."""
     got = set(_words(found or ""))
-    skip = _KIND_WORDS | _DOING_WORDS | set(_words(town))
+    skip = _KIND_WORDS | _DOING_WORDS | _PLACE_TYPES | set(_words(town))
     return any(w in got for n in names for w in _words(n or "") if w not in skip and len(w) >= 3)
 
 
