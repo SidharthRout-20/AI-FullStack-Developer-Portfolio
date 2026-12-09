@@ -35,6 +35,11 @@ Each product publishes the two things the portfolio imports today:
 
 A product can later get its own deployment too; the portfolio then links to it instead of embedding it.
 
+**Safarnaama has done this.** Its own Vercel project serves the web app and its API (a Python function at
+`web/api/index.py`, same origin, so no CORS), backed by its own Neon database `safarnaama-db`. Its trips started empty
+there; the old database is untouched. The portfolio's embedded `/safarnaama` still runs on the shared backend and old
+database until it is switched to link out. The control room's budget cap does not reach the standalone deployment.
+
 ## Keeping the history
 
 Each repository starts with that product's full commit history, not a single copy. Built into git, no extra tools, and
