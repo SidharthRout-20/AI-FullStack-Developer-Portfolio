@@ -1,0 +1,6 @@
+[submodule "packages"]
+	path = packages
+	url = https://github.com/SidharthRout-20/BackendCodeHub.git
+[submodule "products/safarnama"]
+	path = products/safarnama
+	url = https://github.com/SidharthRout-20/Safarnaama.git
