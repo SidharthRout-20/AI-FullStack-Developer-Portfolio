@@ -269,7 +269,7 @@ def checks(repo: dict[str, Any], f: dict[str, Any], texts: dict[str, str], found
     # 3. Tests and 4. CI
     out.append(
         _check("tests", "Has tests", 3, "pass" if f["tests"] else "fail",
-               f"{len(f['tests'])} test file(s) in the indexed code." if f["tests"] else "No test files in the indexed code.",
+               f"{len(f['tests'])} test file(s) in the repository." if f["tests"] else "No test files in the repository.",
                "" if f["tests"] else "Add tests around the files many others depend on (see Risks) before the hand-over.",
                f["tests"][:4])
     )  # fmt: skip

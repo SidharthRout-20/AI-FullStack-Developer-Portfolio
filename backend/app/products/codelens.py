@@ -10,7 +10,11 @@ Pipeline (streamed as SSE progress events):
   → chunk  (Python: `ast` functions/classes with exact line ranges; other languages: symbol-boundary regex,
             falling back to 60-line windows)
   → embed  (local FastEmbed, same model as DocuMind) + BM25, fused with Reciprocal Rank Fusion at query time
-  → graph  (import edges between files: Python `ast`, JS/TS `import`/`require` relative paths)
+  → graph  (import edges between files: Python `ast`, JS/TS `import`/`require` relative paths, Go imports under the
+            go.mod module, Java/Kotlin `import a.b.C` and `import a.b.*`)
+
+A big repo is cut to fit (MAX_FILES, MAX_CHUNKS) by what matters most, not archive order: source code before tests,
+docs and examples, every file keeping at least one searchable chunk where it can; `coverage` says how much was kept.
 
 Beyond questions and the pack: a hand-over readiness report (readiness.py: checks with evidence, risks, a module
 map, a meeting plan and starter files) and the hand-over document (handover.py), both deterministic.
@@ -62,6 +66,7 @@ CODE_EXT = {
     ".php": "php", ".cs": "csharp", ".cpp": "cpp", ".c": "c", ".h": "c", ".swift": "swift", ".scala": "scala",
     ".md": "markdown", ".toml": "config", ".yaml": "config", ".yml": "config", ".json": "config",
     ".sql": "sql", ".sh": "shell", ".css": "css", ".html": "html", ".vue": "vue", ".svelte": "svelte",
+    ".mod": "config",  # go.mod: the module path Go imports resolve under
 }  # fmt: skip
 SKIP_DIRS = {"node_modules", "dist", "build", ".git", "vendor", "__pycache__", ".venv", "venv", "target", ".next",
              "coverage", ".idea", ".vscode", "site-packages", "third_party", "out", ".pytest_cache"}  # fmt: skip
@@ -269,11 +274,139 @@ def chunk_generic(path: str, source: str) -> list[dict[str, Any]]:
     return chunks
 
 
-def imports_of(path: str, source: str, files: set[str]) -> set[str]:
-    """Edges from `path` to other files in the repo."""
+# Files that support the code rather than being it: tests, docs, examples, fixtures, benchmarks.
+SECONDARY = re.compile(
+    r"(?i)(^|/)(tests?|__tests__|spec|specs|testing|testdata|docs?|documentation|examples?|samples?|demos?|"
+    r"fixtures?|benchmarks?|e2e)/|(^|/)test_[^/]+\.py$|_test\.(py|go)$|\.(test|spec)\.[jt]sx?$|Tests?\.(java|kt)$"
+)
+WORKFLOW = re.compile(r"^\.github/workflows/")
+
+
+def file_rank(path: str) -> tuple[int, int, str]:
+    """Which files matter most when a repo is too big to keep whole: the README and CI workflows, then source code,
+    then tests, docs, examples and fixtures; shallow paths before deep ones."""
+    if ("/" not in path and path.lower().startswith("readme")) or WORKFLOW.match(path):
+        tier = 0
+    elif SECONDARY.search(path) or DOC_FILE.search(path):
+        tier = 2
+    else:
+        tier = 1
+    return tier, path.count("/"), path
+
+
+def is_source(path: str) -> bool:
+    return file_rank(path)[0] < 2
+
+
+def budget(chunks: list[dict[str, Any]], limit: int = MAX_CHUNKS) -> list[dict[str, Any]]:
+    """At most `limit` chunks, spread so every file stays searchable: each file's first chunk (best-ranked files
+    first), then source files' further chunks one round at a time, then the rest's. Original order is kept."""
+    if len(chunks) <= limit:
+        return chunks
+    by_file: dict[str, list[int]] = {}
+    for i, c in enumerate(chunks):
+        by_file.setdefault(c["path"], []).append(i)
+    ranked = sorted(by_file, key=file_rank)
+    keep = [by_file[f][0] for f in ranked][:limit]
+    for tier in ([f for f in ranked if is_source(f)], [f for f in ranked if not is_source(f)]):
+        depth = 1
+        while len(keep) < limit:
+            row = [by_file[f][depth] for f in tier if depth < len(by_file[f])]
+            if not row:
+                break
+            keep += row[: limit - len(keep)]
+            depth += 1
+    return [chunks[i] for i in sorted(keep)]
+
+
+def coverage(files: dict[str, str], chunks: list[dict[str, Any]], source_files: int) -> dict[str, Any]:
+    """How much of the repo search can answer from: shown when a big repo was only partly indexed."""
+    searchable = {c["path"] for c in chunks}
+    return {
+        "source_files": max(source_files, sum(1 for p in files if is_source(p))),
+        "indexed": len(files),
+        "searchable": len(searchable),
+        "searchable_source": sum(1 for p in searchable if is_source(p)),
+        "partial": len(files) >= MAX_FILES or len(searchable) < len(files),
+    }
+
+
+GO_MODULE = re.compile(r"(?m)^\s*module\s+(\S+)")
+GO_IMPORT_BLOCK = re.compile(r"(?ms)^\s*import\s*\((.*?)\)")
+GO_IMPORT_LINE = re.compile(r'(?m)^\s*import\s+(?:[\w.]+\s+)?"([^"]+)"')
+GO_QUOTED = re.compile(r'"([^"]+)"')
+JVM_IMPORT = re.compile(r"(?m)^\s*import\s+(?:static\s+)?([\w.]+?)(\.\*)?\s*(?:;|\s+as\s+\w+|$)")
+JVM_EXT = (".java", ".kt")
+
+
+class ImportLookup:
+    """What resolving imports needs, built once per repo (not once per file): the Go module from go.mod and the
+    folders of Go files, and Java/Kotlin files by class name and by folder."""
+
+    def __init__(self, files: dict[str, str]) -> None:
+        self.go_module = self.go_root = None
+        mods = sorted((p for p in files if posixpath.basename(p) == "go.mod"), key=lambda p: p.count("/"))
+        if mods and (m := GO_MODULE.search(files[mods[0]])):
+            self.go_module, self.go_root = m[1], posixpath.dirname(mods[0])
+        self.go_dirs: dict[str, list[str]] = {}
+        self.jvm_names: dict[str, list[str]] = {}
+        self.jvm_dirs: dict[str, list[str]] = {}
+        for p in files:
+            if p.endswith(".go") and not p.endswith("_test.go"):
+                self.go_dirs.setdefault(posixpath.dirname(p), []).append(p)
+            elif p.endswith(JVM_EXT):
+                stem = posixpath.splitext(posixpath.basename(p))[0]
+                self.jvm_names.setdefault(stem, []).append(p)
+                self.jvm_dirs.setdefault(posixpath.dirname(p), []).append(p)
+
+    def go(self, source: str) -> set[str]:
+        if not self.go_module:
+            return set()
+        specs = GO_IMPORT_LINE.findall(source)
+        for block in GO_IMPORT_BLOCK.findall(source):
+            specs += GO_QUOTED.findall(block)
+        out: set[str] = set()
+        for spec in specs:
+            if spec != self.go_module and not spec.startswith(self.go_module + "/"):
+                continue  # the standard library or another module
+            folder = posixpath.join(self.go_root or "", spec[len(self.go_module) + 1 :]).strip("/")
+            out.update(self.go_dirs.get(folder, []))
+        return out
+
+    def jvm(self, source: str) -> set[str]:
+        out: set[str] = set()
+        for name, star in JVM_IMPORT.findall(source):
+            parts = name.split(".")
+            if star:
+                suffix = "/".join(parts)
+                for folder, members in self.jvm_dirs.items():
+                    if folder == suffix or folder.endswith("/" + suffix):
+                        out.update(members)
+                continue
+            for cut in (len(parts), len(parts) - 1):  # `import static a.b.C.method`: the class is one name up
+                if cut < 1:
+                    break
+                tail = "/".join(parts[:cut])
+                hits = [
+                    p for p in self.jvm_names.get(parts[cut - 1], [])
+                    if (stem := posixpath.splitext(p)[0]) == tail or stem.endswith("/" + tail)
+                ]  # fmt: skip
+                if hits:
+                    out.update(hits)
+                    break
+        return out
+
+
+def imports_of(path: str, source: str, files: set[str], lookup: ImportLookup | None = None) -> set[str]:
+    """Edges from `path` to other files in the repo. Go and Java/Kotlin need `lookup` (the go.mod module and the
+    class and folder index, built once per repo)."""
     out: set[str] = set()
     base = posixpath.dirname(path)
-    if path.endswith(".py"):
+    if path.endswith(".go"):
+        out = lookup.go(source) if lookup else set()
+    elif path.endswith(JVM_EXT):
+        out = lookup.jvm(source) if lookup else set()
+    elif path.endswith(".py"):
         try:
             tree = ast.parse(source)
         except SyntaxError:
@@ -315,11 +448,15 @@ def imports_of(path: str, source: str, files: set[str]) -> set[str]:
     return out
 
 
-def read_zip(blob: bytes) -> tuple[dict[str, str], str]:
-    """→ ({path: text}, readme). Reads entries in memory only; never writes archive paths to disk."""
+def read_zip(blob: bytes, stats: dict[str, int] | None = None) -> tuple[dict[str, str], str]:
+    """→ ({path: text}, readme). Reads entries in memory only; never writes archive paths to disk.
+
+    Over MAX_FILES, the files kept are the ones that matter most (file_rank), not whichever the archive lists first.
+    `stats`, when given, receives how many files were eligible and how many of those are source code."""
     files: dict[str, str] = {}
     readme = ""
     with zipfile.ZipFile(io.BytesIO(blob)) as zf:
+        eligible: list[tuple[str, zipfile.ZipInfo]] = []
         for info in zf.infolist():
             if info.is_dir() or "/" not in info.filename:
                 continue
@@ -330,6 +467,11 @@ def read_zip(blob: bytes) -> tuple[dict[str, str], str]:
             ext = Path(path).suffix.lower()
             if ext not in CODE_EXT or SKIP_FILES.search(path) or info.file_size > MAX_FILE_KB * 1024:
                 continue
+            eligible.append((path, info))
+        if stats is not None:
+            stats["eligible"] = len(eligible)
+            stats["source_files"] = sum(1 for p, _ in eligible if is_source(p))
+        for path, info in sorted(eligible, key=lambda e: file_rank(e[0])):
             with zf.open(info) as fh:
                 raw = fh.read(MAX_FILE_KB * 1024 + 1)
             if b"\x00" in raw[:2048]:
@@ -379,7 +521,8 @@ class CodeService:
         yield {"event": "stage", "stage": "download", "detail": f"{owner}/{name}"}
         blob = await self.download(owner, name, ref)
         yield {"event": "stage", "stage": "read", "detail": f"{len(blob) / 1e6:.1f} MB archive"}
-        files, readme = await asyncio.to_thread(read_zip, blob)
+        stats: dict[str, int] = {}
+        files, readme = await asyncio.to_thread(read_zip, blob, stats)
         extra = await asyncio.to_thread(readiness_report.archive_meta, blob)  # every path + .env.example, CODEOWNERS…
         if not files:
             raise HTTPException(422, "No supported source files found in this repository.")
@@ -395,7 +538,8 @@ class CodeService:
                 chunks += chunk_python(path, text)
             else:
                 chunks += chunk_generic(path, text)
-        chunks = [c for c in chunks if c["text"].strip()][:MAX_CHUNKS]
+        chunks = budget([c for c in chunks if c["text"].strip()])
+        cover = coverage(files, chunks, stats.get("source_files", 0))
         yield {"event": "stage", "stage": "embed", "detail": f"{len(chunks)} chunks"}
         texts = [f"{c['path']} {c['symbol'] or ''}\n{c['text'][:1500]}" for c in chunks]
         parts = []
@@ -404,9 +548,10 @@ class CodeService:
             yield {"event": "progress", "done": min(i + EMBED_SLICE, len(texts)), "total": len(texts)}
         vectors = np.concatenate(parts) if parts else np.zeros((0, 0), dtype=np.float32)
         yield {"event": "stage", "stage": "graph", "detail": "import edges"}
-        file_set = set(files)
-        edges = sorted({(src, dst) for src, text in files.items() for dst in imports_of(src, text, file_set)})
-        yield {"event": "found", "edges": len(edges), "symbols": sum(1 for c in chunks if c.get("symbol"))}
+        file_set, lookup = set(files), ImportLookup(files)
+        edges = sorted({(src, dst) for src, text in files.items() for dst in imports_of(src, text, file_set, lookup)})
+        yield {"event": "found", "edges": len(edges), "symbols": sum(1 for c in chunks if c.get("symbol")),
+               "coverage": cover}  # fmt: skip
 
         repo_id = new_id()
         buf = io.BytesIO()
@@ -419,7 +564,7 @@ class CodeService:
                 "owner": owner, "name": name, "ref": ref, "url": f"https://github.com/{owner}/{name}",
                 "files": sorted(files), "file_lines": {p: t.count("\n") + 1 for p, t in files.items()},
                 "edges": edges, "languages": dict(sorted(langs.items(), key=lambda kv: -kv[1])),
-                "chunks": len(chunks), "readme": readme[:6000], "tour": None, "pack": None, **extra,
+                "chunks": len(chunks), "coverage": cover, "readme": readme[:6000], "tour": None, "pack": None, **extra,
             },
             id=repo_id,
         )  # fmt: skip

@@ -198,6 +198,94 @@ def test_codelens_chunking_and_imports():
     assert imports_of("web/index.ts", files["web/index.ts"], set(files)) == {"web/api.ts"}
 
 
+def test_codelens_budget_keeps_every_file_and_gives_source_the_spare_chunks():
+    from app.products.codelens import budget, coverage
+
+    def chunks_of(path, n):
+        return [{"path": path, "start": i, "end": i, "symbol": None, "text": f"{path} {i}"} for i in range(n)]
+
+    chunks = chunks_of("docs/guide.md", 6) + chunks_of("src/core.py", 6) + chunks_of("tests/test_core.py", 6)
+    chunks += chunks_of("src/deep/inner/util.py", 6)
+    kept = budget(chunks, limit=10)
+    per_file = {p: sum(c["path"] == p for c in kept) for p in {c["path"] for c in chunks}}
+    assert len(kept) == 10 and all(n >= 1 for n in per_file.values())  # every file still searchable
+    assert per_file["src/core.py"] + per_file["src/deep/inner/util.py"] == 8  # the spare chunks went to source
+    assert per_file["docs/guide.md"] == per_file["tests/test_core.py"] == 1
+    assert kept == [c for c in chunks if c in kept]  # original order kept
+    assert budget(chunks, limit=100) == chunks  # under the cap: untouched
+
+    files = {p: "" for p in per_file}
+    cover = coverage(files, kept, source_files=2)
+    assert cover == {"source_files": 2, "indexed": 4, "searchable": 4, "searchable_source": 2, "partial": False}
+    cover = coverage({**files, "src/extra.py": ""}, kept, source_files=3)
+    assert cover["partial"] is True and cover["searchable"] < cover["indexed"]
+
+
+def test_codelens_read_zip_keeps_source_over_docs_when_over_the_cap(monkeypatch):
+    import app.products.codelens as cl
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:  # docs and examples first in the archive, source code last
+        for i in range(4):
+            z.writestr(f"big-1/docs/page{i}.md", "# page")
+            z.writestr(f"big-1/examples/ex{i}.py", "print(1)")
+        z.writestr("big-1/src/app/main.py", "def main():\n    pass\n")
+        z.writestr("big-1/src/app/db.py", "def connect():\n    pass\n")
+        z.writestr("big-1/.github/workflows/ci.yml", "on: push\n")
+        z.writestr("big-1/README.md", "# Big")
+    monkeypatch.setattr(cl, "MAX_FILES", 4)
+    stats: dict[str, int] = {}
+    files, readme = cl.read_zip(buf.getvalue(), stats)
+    assert set(files) == {"README.md", ".github/workflows/ci.yml", "src/app/main.py", "src/app/db.py"}
+    assert readme == "# Big" and stats == {"eligible": 12, "source_files": 4}
+
+
+def test_codelens_go_and_java_import_edges():
+    from app.products.codelens import ImportLookup
+
+    go = {
+        "go.mod": "module github.com/acme/shop\n\ngo 1.22\n",
+        "main.go": 'package main\n\nimport (\n\t"fmt"\n\tdb "github.com/acme/shop/internal/db"\n)\n',
+        "internal/db/conn.go": 'package db\n\nimport "github.com/acme/shop/internal/util"\n',
+        "internal/db/conn_test.go": "package db\n",
+        "internal/util/strings.go": "package util\n",
+    }
+    lookup = ImportLookup(go)
+    assert imports_of("main.go", go["main.go"], set(go), lookup) == {"internal/db/conn.go"}  # not the _test file
+    assert imports_of("internal/db/conn.go", go["internal/db/conn.go"], set(go), lookup) == {"internal/util/strings.go"}
+    no_mod = {k: v for k, v in go.items() if k != "go.mod"}
+    assert imports_of("main.go", go["main.go"], set(no_mod), ImportLookup(no_mod)) == set()  # no module: no edges
+
+    jvm = {
+        "src/main/java/com/acme/App.java": "package com.acme;\n\nimport com.acme.owner.OwnerController;\n"
+        "import com.acme.model.*;\nimport java.util.List;\nimport static com.acme.util.Strings.trim;\n",
+        "src/main/java/com/acme/owner/OwnerController.java": "package com.acme.owner;\n",
+        "src/main/java/com/acme/model/Pet.java": "package com.acme.model;\n",
+        "src/main/kotlin/com/acme/model/Owner.kt": "package com.acme.model\n\nimport com.acme.owner.OwnerController as C\n",
+        "src/main/java/com/acme/util/Strings.java": "package com.acme.util;\n",
+    }
+    lookup = ImportLookup(jvm)
+    app = "src/main/java/com/acme/App.java"
+    assert imports_of(app, jvm[app], set(jvm), lookup) == {
+        "src/main/java/com/acme/owner/OwnerController.java",
+        "src/main/java/com/acme/model/Pet.java",  # a.b.* is every file in that package's folders,
+        "src/main/kotlin/com/acme/model/Owner.kt",  # Kotlin ones included
+        "src/main/java/com/acme/util/Strings.java",  # import static: the class one name up
+    }
+    owner = "src/main/kotlin/com/acme/model/Owner.kt"
+    assert imports_of(owner, jvm[owner], set(jvm), lookup) == {"src/main/java/com/acme/owner/OwnerController.java"}
+
+
+def test_codelens_handover_finds_ci_and_tests_in_every_archive_path():
+    from app.products.handover import facts
+
+    repo = {"files": ["app/main.py"], "languages": {"python": 10}, "edges": [],
+            "all_paths": ["app/main.py", ".github/workflows/ci.yml", "tests/test_main.py", "Dockerfile"]}  # fmt: skip
+    f = facts(repo, [])
+    assert f["ci"] == [".github/workflows/ci.yml"] and f["tests"] == ["tests/test_main.py"]
+    assert facts({**repo, "all_paths": None}, [])["ci"] == []  # older index, no path list: only the indexed files
+
+
 def test_codelens_index_ask_tour(app_client):
     c = app_client
     bad = parse_sse(c.post("/api/code/repos", json={"url": "https://evil.example/x/y"}).text)
