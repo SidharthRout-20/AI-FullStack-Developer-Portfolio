@@ -221,6 +221,41 @@ def test_codelens_budget_keeps_every_file_and_gives_source_the_spare_chunks():
     assert cover["partial"] is True and cover["searchable"] < cover["indexed"]
 
 
+def test_codelens_chunk_cap_is_configurable(monkeypatch):
+    from app.products.codelens import MAX_CHUNKS, budget, max_chunks
+
+    chunks = [{"path": f"src/f{i}.py", "start": 1, "end": 1, "symbol": None, "text": "x"} for i in range(300)]
+    monkeypatch.setenv("CODELENS_MAX_CHUNKS", "150")
+    assert max_chunks() == 150 and len(budget(chunks)) == 150
+    for bad in ("", "lots", "5"):  # unset, not a number, or too small to be useful: the default
+        monkeypatch.setenv("CODELENS_MAX_CHUNKS", bad)
+        assert max_chunks() == MAX_CHUNKS == 2500
+
+
+def test_codelens_deletes_indexes_not_opened_for_30_days(app_client):
+    import datetime as dt
+
+    c = app_client
+    svc = c.app.state.suite.code
+    old = parse_sse(c.post("/api/code/repos", json={"url": "https://github.com/acme/old"}).text)[-1][1]["repo"]
+    kept = parse_sse(c.post("/api/code/repos", json={"url": "https://github.com/acme/kept"}).text)[-1][1]["repo"]
+    assert c.get(f"/api/code/repos/{kept['id']}").status_code == 200  # opening it records last_opened
+    assert svc.db.get("repos", kept["id"])["last_opened"]
+    now = dt.datetime.now(dt.UTC)
+    assert svc.cleanup(now + dt.timedelta(days=20)) == 0  # nothing is 30 days old yet
+    svc.db.patch("repos", kept["id"], {"last_opened": (now - dt.timedelta(days=31)).isoformat(timespec="seconds")})
+    c.get(f"/api/code/repos/{old['id']}")  # opened just now: stays
+    svc._swept = None
+    new = parse_sse(c.post("/api/code/repos", json={"url": "https://github.com/acme/new"}).text)[-1][1]["repo"]
+    assert svc.db.get("repos", kept["id"]) is None and svc.db.get("repos", old["id"]) is not None  # lazy clean-up ran
+    assert svc.db.get_blob(f"{kept['id']}.json") is None and svc.db.get_blob(f"{kept['id']}.npy") is None
+    assert c.get(f"/api/code/repos/{kept['id']}").status_code == 404
+    svc.db.patch("repos", old["id"], {"last_opened": (now + dt.timedelta(days=10)).isoformat(timespec="seconds")})
+    # never opened since indexing: counts from when it was indexed
+    assert svc.cleanup(now + dt.timedelta(days=31)) == 1
+    assert svc.db.get("repos", new["id"]) is None and svc.db.get("repos", old["id"]) is not None
+
+
 def test_codelens_read_zip_keeps_source_over_docs_when_over_the_cap(monkeypatch):
     import app.products.codelens as cl
 

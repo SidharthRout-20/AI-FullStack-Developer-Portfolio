@@ -24,9 +24,11 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import datetime as dt
 import io
 import json
 import logging
+import os
 import posixpath
 import re
 import zipfile
@@ -46,7 +48,7 @@ from app.products import handover as handover_doc
 from app.products import readiness as readiness_report
 from app.rag.retriever import reciprocal_rank_fusion, tokenize
 from appcore.ai import Lenient, ask_json, ask_text, clip, llm_failure, sse
-from appcore.docstore import DocStore, new_id
+from appcore.docstore import DocStore, new_id, now_iso
 from appcore.security import limiter, rate_limit_value
 
 logger = logging.getLogger(__name__)
@@ -57,7 +59,9 @@ REPO_URL = re.compile(
 MAX_ZIP_MB = 40
 MAX_FILES = 1500
 MAX_FILE_KB = 160
-MAX_CHUNKS = 2500
+MAX_CHUNKS = 2500  # the default; CODELENS_MAX_CHUNKS lowers it if indexing a big repo nears the 300 s function limit
+KEEP_DAYS = 30  # an index nobody has opened for this long is deleted (each big repo stores about 4-6 MB)
+SWEEP_EVERY = dt.timedelta(hours=1)  # the clean-up runs at most this often, on index requests
 WINDOW_LINES = 60
 EMBED_SLICE = 48  # chunks embedded per step while indexing
 CODE_EXT = {
@@ -298,9 +302,19 @@ def is_source(path: str) -> bool:
     return file_rank(path)[0] < 2
 
 
-def budget(chunks: list[dict[str, Any]], limit: int = MAX_CHUNKS) -> list[dict[str, Any]]:
+def max_chunks() -> int:
+    """MAX_CHUNKS, or CODELENS_MAX_CHUNKS when set to a sensible number (100 or more)."""
+    try:
+        value = int(os.environ.get("CODELENS_MAX_CHUNKS", ""))
+    except ValueError:
+        return MAX_CHUNKS
+    return value if value >= 100 else MAX_CHUNKS
+
+
+def budget(chunks: list[dict[str, Any]], limit: int | None = None) -> list[dict[str, Any]]:
     """At most `limit` chunks, spread so every file stays searchable: each file's first chunk (best-ranked files
     first), then source files' further chunks one round at a time, then the rest's. Original order is kept."""
+    limit = max_chunks() if limit is None else limit
     if len(chunks) <= limit:
         return chunks
     by_file: dict[str, list[int]] = {}
@@ -492,6 +506,41 @@ class CodeService:
         self.embedder = embedder
         self.fetcher = None  # injectable for tests: async (owner, repo, ref) -> bytes
         self._cache: dict[str, tuple[list[dict[str, Any]], np.ndarray, BM25Okapi]] = {}
+        self._swept: dt.datetime | None = None
+
+    def touch(self, repo: dict[str, Any]) -> None:
+        """Note that someone opened this repo (its page, a question, the pack), so it isn't cleaned up.
+        Written at most every few hours, not on every request."""
+        last = repo.get("last_opened")
+        now = dt.datetime.now(dt.UTC)
+        if last and now - dt.datetime.fromisoformat(last) < dt.timedelta(hours=6):
+            return
+        self.db.patch("repos", repo["id"], {"last_opened": now_iso()})
+
+    def cleanup(self, now: dt.datetime | None = None) -> int:
+        """Delete the indexes (document, chunks and vectors) of repos nobody has opened for KEEP_DAYS days: the free
+        database is small. A repo never opened since indexing counts from when it was indexed."""
+        cutoff = ((now or dt.datetime.now(dt.UTC)) - dt.timedelta(days=KEEP_DAYS)).isoformat(timespec="seconds")
+        removed = 0
+        for r in self.db.list("repos", limit=10_000):
+            seen = r.get("last_opened") or r.get("created_at")
+            if seen and seen < cutoff:
+                self.delete(r["id"])
+                removed += 1
+        if removed:
+            logger.info("codelens: removed %d repo index(es) not opened in %d days", removed, KEEP_DAYS)
+        return removed
+
+    def sweep(self) -> None:
+        """The clean-up, run lazily on index requests (at most once an hour per process); never blocks indexing."""
+        now = dt.datetime.now(dt.UTC)
+        if self._swept and now - self._swept < SWEEP_EVERY:
+            return
+        self._swept = now
+        try:
+            self.cleanup(now)
+        except Exception:  # noqa: BLE001
+            logger.exception("codelens: clean-up of old indexes failed")
 
     async def download(self, owner: str, repo: str, ref: str | None) -> bytes:
         if self.fetcher is not None:
@@ -748,6 +797,8 @@ def _mine(doc: dict[str, Any], who: str) -> bool:
 @router.post("/repos")
 @limiter.limit("5/minute")
 async def index_repo(request: Request, body: RepoIn, svc: Code, who: Who) -> StreamingResponse:
+    await asyncio.to_thread(svc.sweep)  # drop indexes nobody has opened for KEEP_DAYS days
+
     async def events() -> AsyncIterator[str]:
         try:
             async for ev in svc.index(body.url):
@@ -796,7 +847,9 @@ def list_repos(svc: Code, who: Who) -> list[dict[str, Any]]:
 
 @router.get("/repos/{repo_id}")
 def get_repo(repo_id: str, svc: Code) -> dict[str, Any]:
-    return public(_repo(svc, repo_id))
+    doc = _repo(svc, repo_id)
+    svc.touch(doc)
+    return public(doc)
 
 
 @router.delete("/repos/{repo_id}", status_code=204)
@@ -812,6 +865,7 @@ def delete_repo(repo_id: str, svc: Code, who: Who) -> None:
 @limiter.limit(rate_limit_value)
 async def ask(request: Request, repo_id: str, body: AskIn, svc: Code) -> dict[str, Any]:
     repo = _repo(svc, repo_id)
+    svc.touch(repo)
     try:
         return await svc.ask(repo, body.question)
     except Exception as exc:  # noqa: BLE001
@@ -832,6 +886,7 @@ async def tour(request: Request, repo_id: str, svc: Code) -> dict[str, Any]:
 @limiter.limit(rate_limit_value)
 async def pack(request: Request, repo_id: str, svc: Code) -> dict[str, Any]:
     repo = _repo(svc, repo_id)
+    svc.touch(repo)
     try:
         return await svc.pack(repo)
     except Exception as exc:  # noqa: BLE001
