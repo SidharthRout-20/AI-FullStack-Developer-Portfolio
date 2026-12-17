@@ -8,7 +8,7 @@
  */
 import { ArrowLeft, ArrowRight, Check, ChevronDown, CircleAlert, CircleCheck, CircleHelp, CircleX, Code2, Copy, Download, ExternalLink, FileText, FolderGit2, MessageSquareCode, Printer, Route as RouteIcon, Send, ShieldCheck, Sparkles, Terminal, X } from 'lucide-react'
 import { AnimatePresence, motion } from 'motion/react'
-import { Component, useCallback, useEffect, useMemo, useState } from 'react'
+import { Component, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import Markdown from 'react-markdown'
 import { navigate, usePath } from '@appcore/web/router'
 import { Card, ErrorNote, inputClass, ProductShell, Spinner } from '@appcore/web/ui'
@@ -85,13 +85,17 @@ function Start() {
     const step = (stage, detail = '') => setStages((s) => [...(s ?? []).map((x) => ({ ...x, done: true })), { stage, detail, done: false }])
     try {
       let repo = null
+      let failed = null
       await streamPost('/api/code/repos', { url: target.trim() }, (ev) => {
         if (ev.event === 'stage') step(String(ev.stage), String(ev.detail ?? ''))
         else if (ev.event === 'preview' || ev.event === 'found') setFound((f) => ({ ...f, ...ev }))
         else if (ev.event === 'progress') setFound((f) => ({ ...f, embedded: ev.done, total: ev.total }))
         else if (ev.event === 'done') repo = ev.repo
-        else if (ev.event === 'error') throw new Error(String(ev.message))
+        // Kept, not thrown: the shared SSE parser swallows errors thrown in this callback, which turned every
+        // failure into the "too big" message below.
+        else if (ev.event === 'error') failed = String(ev.message)
       })
+      if (failed) throw new Error(failed)
       // The stream can end without a result when the server runs out of time or memory on a big repo.
       if (!repo) throw new Error('The server stopped before it finished reading this repository. It may be too big for the free server: try a smaller one, or one of the examples.')
       step('pack')
@@ -350,9 +354,14 @@ function PackView({ id }) {
     <div className="space-y-5">
       <div className="flex flex-wrap items-center gap-3">
         <BackLink />
-        <div className="min-w-0 flex-1">
+        <div className="min-w-0 basis-full sm:basis-0 sm:flex-1">
           <h1 className="truncate text-[22px] font-semibold text-white">{repo.owner}/{repo.name}</h1>
           <p className="text-[12.5px] text-ink-400">Onboarding pack · {repo.files.length} files · {Object.keys(repo.languages).slice(0, 3).join(', ')}</p>
+          {repo.coverage?.partial && (
+            <p className="mt-1 text-[12.5px] text-amber-300">
+              Big repository: answers search {repo.coverage.searchable_source ?? repo.coverage.searchable} of at least {repo.coverage.source_files} source files, source code before tests and docs.
+            </p>
+          )}
         </div>
         <button type="button" onClick={share} className="chip">{copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />} {copied ? 'Link copied' : 'Share with a new joiner'}</button>
         <HandoverButton id={id} />
@@ -420,6 +429,19 @@ function HandoverButton({ id }) {
   const [doc, setDoc] = useState(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(null)
+  const box = useRef(null)
+  // Closes on Escape and on a tap or click anywhere outside it (on phones it's a sheet over the page).
+  useEffect(() => {
+    if (!open) return undefined
+    const key = (e) => e.key === 'Escape' && setOpen(false)
+    const away = (e) => box.current && !box.current.contains(e.target) && setOpen(false)
+    window.addEventListener('keydown', key)
+    document.addEventListener('pointerdown', away)
+    return () => {
+      window.removeEventListener('keydown', key)
+      document.removeEventListener('pointerdown', away)
+    }
+  }, [open])
   const load = async () => {
     if (doc || busy) return doc
     setBusy(true)
@@ -450,10 +472,10 @@ function HandoverButton({ id }) {
   }
   const item = 'flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-[13px] text-ink-200 hover:bg-white/[0.06] hover:text-white disabled:opacity-50'
   return (
-    <div className="relative">
+    <div className="relative" ref={box}>
       <button type="button" onClick={toggle} aria-expanded={open} className="chip"><FileText className="size-3.5" /> Hand-over document</button>
       {open && (
-        <div role="dialog" aria-label="Hand-over document" className="absolute right-0 z-30 mt-2 w-[min(300px,calc(100vw-32px))] rounded-2xl border border-white/10 bg-ink-900 p-2 shadow-2xl shadow-black/40">
+        <div role="dialog" aria-label="Hand-over document" className="fixed inset-x-3 bottom-3 z-50 rounded-2xl border border-white/10 bg-ink-900 p-2 shadow-2xl shadow-black/40 sm:absolute sm:inset-x-auto sm:bottom-auto sm:right-0 sm:z-30 sm:mt-2 sm:w-[300px]">
           <p className="px-3 pt-1 pb-2 text-[12px] text-ink-400">A file to hand to the next owner: the pack, the readiness check and its risks, the stack, settings, tests and CI read from the code, a meeting plan, and a checklist for what only you know.</p>
           {busy && <div className="px-3 py-2"><Spinner label="Putting it together…" /></div>}
           {error && <div className="px-1"><ErrorNote message={error} /></div>}
@@ -529,7 +551,7 @@ function ReadinessReport({ repo, report, open }) {
 
       <Section title="Risks to know" lead="Where the new owner is most likely to get hurt, so you cover it together.">
         <div className="grid gap-3 lg:grid-cols-2">
-          <RiskList title="Many files depend on these, and no test touches them" empty={r.graph ? 'None: every widely used file has a test.' : 'No imports between the indexed files were found (they’re mapped for Python and JavaScript/TypeScript).'}>
+          <RiskList title="Many files depend on these, and no test touches them" empty={r.graph ? 'None: every widely used file has a test.' : 'No imports between the indexed files were found (they’re mapped for Python, JavaScript/TypeScript, Go and Java/Kotlin).'}>
             {r.untested_critical.map((x) => <li key={x.path} className="flex items-center gap-2"><PathChip path={x.path} open={open} /><span className="text-[12px] text-ink-400">used by {x.used_by}</span></li>)}
           </RiskList>
           <RiskList title="Biggest files" empty="No file over 400 lines.">

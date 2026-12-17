@@ -121,6 +121,9 @@ def facts(repo: dict[str, Any], chunks: list[dict[str, Any]]) -> dict[str, Any]:
     for a, b in repo.get("edges") or []:
         degree[a] = degree.get(a, 0) + 1
         degree[b] = degree.get(b, 0) + 2
+    # Tests and CI from every path in the archive: a workflow or test file can exist without being indexed
+    # (a big repo's cap, or a type CodeLens doesn't read), and "no CI" must not be said when there is one.
+    everywhere = sorted(set(repo.get("all_paths") or []) | set(files))
     return {
         "languages": [
             {"name": k, "share": round(v * 100 / total)}
@@ -134,8 +137,8 @@ def facts(repo: dict[str, Any], chunks: list[dict[str, Any]]) -> dict[str, Any]:
         ][:10],
         "dependencies": dependencies(texts),
         "env": env_vars(texts),
-        "tests": [p for p in files if TEST_FILE.search(p) and not NOT_TESTS.search(p)],
-        "ci": [p for p in files if CI_FILE.search(p)],
+        "tests": [p for p in everywhere if TEST_FILE.search(p) and not NOT_TESTS.search(p)],
+        "ci": [p for p in everywhere if CI_FILE.search(p)],
         "entry_points": [p for p in files if posixpath.basename(p) in ENTRY_NAMES and p.count("/") <= 3][:10],
         "central": [p for p, _ in sorted(degree.items(), key=lambda kv: -kv[1]) if p in set(files)][:10],
     }
@@ -285,13 +288,13 @@ def markdown(
         + (
             ", for example " + ", ".join(code(p) for p in f["tests"][:4])
             if f["tests"]
-            else "; none found in the indexed code"
+            else "; none found in the repository"
         )
         + "."
     )
     out.append(
         "- **CI:** "
-        + (", ".join(code(p) for p in f["ci"]) if f["ci"] else "no CI workflow found in the indexed code")
+        + (", ".join(code(p) for p in f["ci"]) if f["ci"] else "no CI workflow found in the repository")
         + "."
     )
     out += ["", "## Configuration", ""]
@@ -475,10 +478,10 @@ def to_html(
         + (
             ", for example " + ", ".join(c(p) for p in f["tests"][:4])
             if f["tests"]
-            else "; none found in the indexed code"
+            else "; none found in the repository"
         )
         + ".</li><li><b>CI:</b> "
-        + (", ".join(c(p) for p in f["ci"]) if f["ci"] else "no CI workflow found in the indexed code")
+        + (", ".join(c(p) for p in f["ci"]) if f["ci"] else "no CI workflow found in the repository")
         + ".</li></ul><h2>Configuration</h2>"
     )
     if f["env"]:
