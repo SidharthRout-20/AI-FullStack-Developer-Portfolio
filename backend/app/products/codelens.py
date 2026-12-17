@@ -59,7 +59,10 @@ REPO_URL = re.compile(
 MAX_ZIP_MB = 40
 MAX_FILES = 1500
 MAX_FILE_KB = 160
-MAX_CHUNKS = 2500  # the default; CODELENS_MAX_CHUNKS lowers it if indexing a big repo nears the 300 s function limit
+# The default, measured on the deployed backend (17 Dec 2026): embedding runs at 2.4-3.2 pieces a second after ~20 s
+# of start-up, and a 1,662-piece repo stopped making progress at 213 s, so 300 finishes in about 2 minutes.
+# CODELENS_MAX_CHUNKS overrides it.
+MAX_CHUNKS = 300
 KEEP_DAYS = 30  # an index nobody has opened for this long is deleted (each big repo stores about 4-6 MB)
 SWEEP_EVERY = dt.timedelta(hours=1)  # the clean-up runs at most this often, on index requests
 WINDOW_LINES = 60

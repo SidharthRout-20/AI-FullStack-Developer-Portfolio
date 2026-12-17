@@ -229,7 +229,7 @@ def test_codelens_chunk_cap_is_configurable(monkeypatch):
     assert max_chunks() == 150 and len(budget(chunks)) == 150
     for bad in ("", "lots", "5"):  # unset, not a number, or too small to be useful: the default
         monkeypatch.setenv("CODELENS_MAX_CHUNKS", bad)
-        assert max_chunks() == MAX_CHUNKS == 2500
+        assert max_chunks() == MAX_CHUNKS == 300
 
 
 def test_codelens_deletes_indexes_not_opened_for_30_days(app_client):

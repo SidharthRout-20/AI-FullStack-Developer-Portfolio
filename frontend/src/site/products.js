@@ -306,7 +306,7 @@ const REGISTRY = [
     priority: 2,
     status: 'beta',
     lastVerified: VERIFIED,
-    statusNote: 'Builds an onboarding pack for any public GitHub repo (what it is, how it is organised, what to read first, a week-one plan with progress ticks, setup commands taken from the README) and answers questions with file-and-line citations. Every file path is checked against the repo. Runs on the deployed backend with a live model; a very big repository is indexed in part (source code first) and says how much of it answers search. Indexes not opened for 30 days are deleted.',
+    statusNote: 'Builds an onboarding pack for any public GitHub repo (what it is, how it is organised, what to read first, a week-one plan with progress ticks, setup commands taken from the README) and answers questions with file-and-line citations. Every file path is checked against the repo. Runs on the deployed backend with a live model; a repository bigger than about 300 code pieces is indexed in part (source code first) and says how much of it answers search. Indexes not opened for 30 days are deleted.',
     tagline: 'An onboarding pack and a code-aware Q&A for any GitHub repo: new joiners productive in a week, no KT sessions.',
     category: 'Developer onboarding',
     icon: Code2,
