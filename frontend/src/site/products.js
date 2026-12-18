@@ -40,7 +40,7 @@ export const MODULE_STATUSES = {
 }
 
 const VERIFIED = '2026-11-14'
-const SAFARNAAMA_VERIFIED = '2026-12-08' // deployed health (Postgres ok), sign-in on, plan evaluation recorded
+const SAFARNAAMA_VERIFIED = '2026-12-10' // deployed health (Postgres ok), sign-in on, Groq and Haiku evals recorded, live QA from planning to booking hand-offs
 
 const REGISTRY = [
   // ── Entries in registry order; PORTFOLIO below sorts the four featured ones by priority ──
