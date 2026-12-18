@@ -383,7 +383,7 @@ async def _safarnaama_moments(_: Request) -> Result:
 
 
 PLAN_METRICS = ("cases", "unmeasured", "passing", "passing_if_names_ok", "valid", "repaired", "pin_rate",
-                "unverified_rate", "nested_plans", "folded", "feasible", "within_budget", "over_budget_median_pct", "too_small_budget_flagged",
+                "unverified_rate", "nested_plans", "folded", "feasible", "meals_covered", "within_budget", "over_budget_median_pct", "too_small_budget_flagged",
                 "plan_p50_s", "plan_p95_s", "guide_p50_s", "guide_p95_s", "tokens_per_trip", "usd_per_trip",
                 "inr_per_trip", "usd_inr", "calls_by_model", "ran_at", "golden_version")  # fmt: skip
 

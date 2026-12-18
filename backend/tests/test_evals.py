@@ -161,3 +161,21 @@ def test_no_model_eval_case_is_copied_from_taras_own_prompt():
             if g not in common and sum(x not in stop for x in w[i : i + 3]) >= 2 and f" {g} " in f" {prompt} ":
                 leaks.append((inp, g))
     assert not leaks, leaks
+
+
+def test_every_plan_number_the_quality_page_shows_is_sent_and_measured():
+    """The Quality page's plan table reads m.<metric> for each row; each must be in what the suite sends
+    (PLAN_METRICS), and the recorded runs must produce it, or the row shows a dash."""
+    import asyncio
+    import re
+    from pathlib import Path
+
+    from app.evals import PLAN_METRICS, _safarnaama_plans
+
+    page = (Path(__file__).parents[2] / "frontend/src/site/QualityPage.jsx").read_text(encoding="utf-8")
+    rows = page[page.index("const PLAN_ROWS") : page.index("]\n", page.index("const PLAN_ROWS"))]
+    shown = set(re.findall(r"\bm\.(\w+)", rows))
+    assert shown and shown <= set(PLAN_METRICS), shown - set(PLAN_METRICS)
+    r = asyncio.run(_safarnaama_plans(None))
+    for provider, m in r["extra"]["providers"].items():
+        assert m["meals_covered"]["n"] > 0, provider
