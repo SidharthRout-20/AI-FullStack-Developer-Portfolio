@@ -63,6 +63,10 @@ MAX_FILE_KB = 160
 # of start-up, and a 1,662-piece repo stopped making progress at 213 s, so 300 finishes in about 2 minutes.
 # CODELENS_MAX_CHUNKS overrides it.
 MAX_CHUNKS = 300
+# Indexes allowed a calendar month (UTC). Vercel's Hobby plan includes 4 Active CPU-hours a month and pauses every
+# deployment once they're used up; an index takes about 2 minutes on one vCPU, so 60 use at most about 2 CPU-hours and
+# leave the rest for the other apps. CODELENS_MONTHLY_INDEXES overrides it; 0 turns indexing off.
+MONTHLY_INDEXES = 60
 KEEP_DAYS = 30  # an index nobody has opened for this long is deleted (each big repo stores about 4-6 MB)
 SWEEP_EVERY = dt.timedelta(hours=1)  # the clean-up runs at most this often, on index requests
 WINDOW_LINES = 60
@@ -314,6 +318,15 @@ def max_chunks() -> int:
     return value if value >= 100 else MAX_CHUNKS
 
 
+def monthly_indexes() -> int:
+    """MONTHLY_INDEXES, or CODELENS_MONTHLY_INDEXES when set to a whole number (0 turns indexing off)."""
+    try:
+        value = int(os.environ.get("CODELENS_MONTHLY_INDEXES", ""))
+    except ValueError:
+        return MONTHLY_INDEXES
+    return value if value >= 0 else MONTHLY_INDEXES
+
+
 def budget(chunks: list[dict[str, Any]], limit: int | None = None) -> list[dict[str, Any]]:
     """At most `limit` chunks, spread so every file stays searchable: each file's first chunk (best-ranked files
     first), then source files' further chunks one round at a time, then the rest's. Original order is kept."""
@@ -545,6 +558,25 @@ class CodeService:
         except Exception:  # noqa: BLE001
             logger.exception("codelens: clean-up of old indexes failed")
 
+    def month_left(self, now: dt.datetime | None = None, *, count: bool = False) -> None:
+        """Refuse an index once this month's limit (monthly_indexes) is used up; with count, use one up.
+        Checked before the download and counted once the archive has code, so a mistyped URL costs nothing.
+        Two indexes starting at the same moment on different servers can both pass the last slot: off by one at most
+        per extra server, well inside the CPU allowance the limit protects."""
+        now = now or dt.datetime.now(dt.UTC)
+        month = now.strftime("%Y-%m")
+        used = int((self.db.get("usage", month) or {}).get("indexes", 0))
+        limit = monthly_indexes()
+        if used >= limit:
+            reopens = (now.replace(day=1) + dt.timedelta(days=32)).strftime("1 %B")
+            raise HTTPException(
+                429,
+                f"CodeLens has reached this month's limit of {limit} new repositories, so it isn't indexing more "
+                f"until {reopens}. Repositories already indexed still work.",
+            )
+        if count:
+            self.db.put("usage", {"indexes": used + 1}, id=month)
+
     async def download(self, owner: str, repo: str, ref: str | None) -> bytes:
         if self.fetcher is not None:
             return await self.fetcher(owner, repo, ref)
@@ -570,6 +602,7 @@ class CodeService:
         owner, name, ref = m[1], m[2], m[3]
         if ref and (".." in ref or ref.startswith("/")):
             raise HTTPException(422, "Invalid branch name.")
+        self.month_left()
         yield {"event": "stage", "stage": "download", "detail": f"{owner}/{name}"}
         blob = await self.download(owner, name, ref)
         yield {"event": "stage", "stage": "read", "detail": f"{len(blob) / 1e6:.1f} MB archive"}
@@ -578,6 +611,7 @@ class CodeService:
         extra = await asyncio.to_thread(readiness_report.archive_meta, blob)  # every path + .env.example, CODEOWNERS…
         if not files:
             raise HTTPException(422, "No supported source files found in this repository.")
+        self.month_left(count=True)
         langs: dict[str, int] = {}
         for p, t in files.items():
             lang = CODE_EXT[Path(p).suffix.lower()]
