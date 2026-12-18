@@ -41,12 +41,38 @@ self.addEventListener('fetch', (event) => {
   }
 })
 
-self.addEventListener('notificationclick', (event) => {
-  event.notification.close()
+// Tara's own notifications from the server (Web Push, app.keeper.webpush): reminders and daily check-ins.
+self.addEventListener('push', (event) => {
+  let d
+  try {
+    d = event.data ? event.data.json() : {}
+  } catch {
+    d = { title: 'Tara', body: event.data ? event.data.text() : '' }
+  }
   event.waitUntil(
-    self.clients.matchAll({ type: 'window' }).then((wins) => {
-      const open = wins.find((w) => new URL(w.url).pathname.startsWith('/keeper'))
-      return open ? open.focus() : self.clients.openWindow('/keeper')
+    self.registration.showNotification(d.title || 'Tara', {
+      body: d.body || '',
+      icon: '/keeper-192.png',
+      badge: '/keeper-192.png',
+      tag: d.tag || undefined,
+      renotify: !!d.tag,
+      requireInteraction: !!d.urgent,
+      actions: d.actions || [],
+      data: { url: d.url || '/keeper', links: d.links || {} },
     }),
   )
+})
+
+const openTara = (url = '/keeper') =>
+  self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((wins) => {
+    const open = wins.find((w) => new URL(w.url).pathname.startsWith('/keeper'))
+    return open ? open.focus() : self.clients.openWindow(url)
+  })
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close()
+  const { url, links } = event.notification.data || {}
+  const link = event.action && links ? links[event.action] : null
+  // A button ("Had it", "Not yet", "Done"): answer it in the background, no app switch. A plain tap opens Tara.
+  event.waitUntil(link ? fetch(link, { method: 'POST' }).catch(() => openTara(url)) : openTara(url))
 })

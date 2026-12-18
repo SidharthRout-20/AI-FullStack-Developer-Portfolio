@@ -14,10 +14,11 @@ from typing import Any
 import httpx
 
 from app.config import Settings
-from app.keeper import notify, reminders, schedule
+from app.keeper import notify, reminders, routines, schedule, webpush
 from app.keeper.agent import KeeperAgent
 from app.keeper.models import AgendaItem, Entry, ScanResult
 from app.keeper.reminders import Alert, ReminderSettings
+from app.keeper.routines import RoutineSettings
 from app.keeper.store import KeeperStore
 from app.keeper.vision import SCAN_PROMPT, VisionLLM, build_vision
 from appcore.llm import for_task
@@ -221,14 +222,16 @@ class KeeperService:
     @property
     def phone_ready(self) -> bool:
         s = self.reminder_settings()
-        return bool(s.ntfy_topic or (s.telegram and self.telegram_ready))
+        return bool(s.ntfy_topic or (s.telegram and self.telegram_ready) or (self.push_ready and self.push_devices()))
 
     async def _deliver(
         self, title: str, text: str, s: ReminderSettings, *, urgent: bool = False,
-        links: list[tuple[str, str]] | None = None,
+        links: list[tuple[str, str]] | None = None, tag: str | None = None,
     ) -> list[str]:  # fmt: skip
         """Send to every configured free channel; returns the channels that accepted it."""
         sent: list[str] = []
+        if await self._deliver_push(title, text, urgent=urgent, links=links, tag=tag):
+            sent.append("push")
         async with httpx.AsyncClient(timeout=15) as client:
             if s.ntfy_topic:
                 actions = [
@@ -256,6 +259,118 @@ class KeeperService:
                     sent.append("telegram")
                 except httpx.HTTPError as exc:
                     logger.warning("Telegram delivery failed: %s", type(exc).__name__)
+        return sent
+
+    # ── Tara's own notifications (Web Push) ───────────────────────────────
+    @property
+    def push_ready(self) -> bool:
+        key = self.settings.vapid_private_key
+        return bool(self.settings.vapid_public_key and key and key.get_secret_value())
+
+    def push_devices(self) -> list[webpush.Subscription]:
+        return webpush.load(self.store.get_meta(webpush.META_KEY))
+
+    def add_push_device(self, sub: webpush.Subscription) -> int:
+        subs = webpush.add(self.push_devices(), sub)
+        self.store.set_meta(webpush.META_KEY, webpush.dump(subs))
+        return len(subs[-webpush.MAX_DEVICES :])
+
+    def remove_push_device(self, endpoint: str) -> None:
+        subs = [s for s in self.push_devices() if s.endpoint != endpoint]
+        self.store.set_meta(webpush.META_KEY, webpush.dump(subs))
+
+    async def _deliver_push(
+        self, title: str, text: str, *, urgent: bool = False, links: list[tuple[str, str]] | None = None,
+        tag: str | None = None,
+    ) -> bool:  # fmt: skip
+        if not self.push_ready:
+            return False
+        data = webpush.payload(title, text, links=links, tag=tag, urgent=urgent)
+        key = self.settings.vapid_private_key.get_secret_value()  # type: ignore[union-attr]
+        ok = False
+        for sub in self.push_devices():
+            try:
+                await webpush.send(sub, data, key, self.settings.vapid_subject)
+                ok = True
+            except webpush.Gone:
+                self.remove_push_device(sub.endpoint)
+            except Exception as exc:  # noqa: BLE001 - one device failing must not stop the others
+                logger.warning("Web push failed: %s", type(exc).__name__)
+        return ok
+
+    # ── daily check-ins (app.keeper.routines) ─────────────────────────────
+    def routine_settings(self) -> RoutineSettings:
+        raw = self.store.get_meta("routines")
+        try:
+            return RoutineSettings.model_validate(json.loads(raw) if raw else {})
+        except ValueError:
+            return RoutineSettings()
+
+    def save_routine_settings(self, s: RoutineSettings) -> RoutineSettings:
+        self.store.set_meta("routines", s.model_dump_json())
+        return s
+
+    def day_state(self, day: dt.date) -> dict[str, Any]:
+        try:
+            state = json.loads(self.store.get_meta(f"routine:{day.isoformat()}") or "{}")
+        except ValueError:
+            state = {}
+        return state if isinstance(state, dict) else {}
+
+    def save_day_state(self, day: dt.date, state: dict[str, Any]) -> None:
+        self.store.set_meta(f"routine:{day.isoformat()}", json.dumps(state))
+
+    def checkin(self, text: str, now: dt.datetime) -> str | None:
+        """A check-in reply ("had dinner", "not yet", "walked", "I'm at 6000 steps"): Tara's answer, else None."""
+        state = self.day_state(now.date())
+        intent = routines.understand(text, state, now)
+        if intent is None:
+            return None
+        reply = routines.apply(intent, self.routine_settings(), state, now)
+        self.save_day_state(now.date(), state)
+        return reply
+
+    def record_steps(self, count: int, now: dt.datetime) -> str:
+        state = routines.record_steps(self.day_state(now.date()), count, now)
+        self.save_day_state(now.date(), state)
+        return routines.walk_hint(state, self.routine_settings())
+
+    def checkin_url(self, base_url: str, day: dt.date, key: str, action: str) -> str:
+        token = notify.sign(self._secret, "routine", f"{day.isoformat()}~{key}")
+        return f"{base_url.rstrip('/')}/api/keeper/checkin?a={action}&t={token}"
+
+    def checkin_act(self, token: str, action: str) -> str | None:
+        """A one-tap reply from a check-in notification. None when the link is invalid or expired."""
+        found = notify.verify(self._secret, token)
+        if found is None or found[0] != "routine" or "~" not in found[1]:
+            return None
+        day_s, key = found[1].split("~", 1)
+        try:
+            day = dt.date.fromisoformat(day_s)
+        except ValueError:
+            return None
+        now = schedule.local_now(self.offset())
+        meal = key if key in routines.MEALS else key.removeprefix("walk:")
+        kind = {"done": "meal_done", "later": "meal_later", "skip": "meal_skip", "walked": "walked"}.get(action)
+        if kind is None:
+            return None
+        state = self.day_state(day)
+        reply = routines.apply(routines.Intent(kind, meal), self.routine_settings(), state, now)
+        self.save_day_state(day, state)
+        return reply
+
+    async def run_routines(self, base_url: str, local: dt.datetime) -> int:
+        """Send the check-ins due now; returns how many went out."""
+        s = self.routine_settings()
+        state = self.day_state(local.date())
+        labels = {"done": "Had it", "later": "Not yet", "skip": "Skip today", "walked": "Walked"}
+        sent = 0
+        for p in routines.due(s, state, local):
+            links = [(labels[b], self.checkin_url(base_url, local.date(), p.key, b)) for b in p.buttons]
+            if await self._deliver(p.title, p.text, self.reminder_settings(), links=links, tag=f"tara-{p.key}"):
+                sent += 1
+            routines.mark_sent(state, p, local)  # even when nothing accepted it: never re-send in a loop
+        self.save_day_state(local.date(), state)
         return sent
 
     async def push_alert(self, a: Alert, base_url: str, s: ReminderSettings) -> list[str]:
@@ -306,7 +421,10 @@ class KeeperService:
             if await self._deliver("Tara · your day", b["text"], s):
                 self.store.set_meta("brief_sent", today)
                 brief = "sent"
-        return {"alerts_sent": sent, "alerts_due": len(send), "brief": brief}
+        checkins = 0
+        if self.phone_ready and not reminders.in_quiet_hours(local, s):
+            checkins = await self.run_routines(base_url, local)
+        return {"alerts_sent": sent, "alerts_due": len(send), "brief": brief, "checkins_sent": checkins}
 
     async def scheduler_loop(self, base_url: str) -> None:
         """Always-on hosts (Docker, local): run the tick every minute. Serverless hosts call /tick from a cron."""

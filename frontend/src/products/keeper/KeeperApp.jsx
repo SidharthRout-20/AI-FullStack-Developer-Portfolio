@@ -15,6 +15,7 @@ import { Capture } from './Capture'
 import { currentPosition, notify, registerServiceWorker } from '@appcore/web/device'
 import { EntryCard } from './EntryCard'
 import { AlarmBanner, ReminderSettingsCard, useAlarms } from './Reminders'
+import { CheckinsCard, TaraNotificationsCard } from './Checkins'
 import { localISO, MODULES, moduleOf } from './modules'
 import { accountState, onAccount } from '@appcore/web/account'
 import { newChat, openChat, ownerFor, removeChat, setChatOwner, useChats } from './chats'
@@ -412,8 +413,10 @@ export default function KeeperApp() {
                   />
                 ) : null}
                 {module === 'today' ? (
-                  <div className="mt-5">
+                  <div className="mt-5 space-y-4">
                     <ReminderSettingsCard onToast={setToast} />
+                    <TaraNotificationsCard onToast={setToast} />
+                    <CheckinsCard onToast={setToast} />
                   </div>
                 ) : (
                   <>

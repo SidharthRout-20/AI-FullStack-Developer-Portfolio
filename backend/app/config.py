@@ -87,6 +87,13 @@ class Settings(CoreSettings):
     telegram_bot_token: SecretStr | None = None
     telegram_chat_id: str | None = None
     keeper_brief_hour: int = Field(8, ge=0, le=23)
+    # Tara-branded phone notifications (Web Push, free): Tara added to the iPhone Home Screen, or the Android app.
+    # Make a key pair once with `python backend/scripts/vapid_keys.py`. The subject is a mailto: or https: contact.
+    vapid_public_key: str | None = None
+    vapid_private_key: SecretStr | None = None
+    vapid_subject: str = "mailto:tara@example.com"
+    # The portfolio site's public URL (the frontend), so Siri can open its pages ("open CodeLens").
+    site_url: str = ""
 
     # ── EFI (Engineering Failure Investigator) ─────────────────────────────
     # Always runs on Groq (free tier); there is deliberately no fallback to another (paid) provider.

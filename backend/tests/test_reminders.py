@@ -103,6 +103,7 @@ def cron_client(settings, service_factory, monkeypatch):
                                     "tara_owner_key": SecretStr("owner-key")})  # fmt: skip
     with TestClient(create_app(s, service_factory=service_factory)) as c:
         c.headers["X-Tara-Owner-Key"] = "owner-key"  # phone reminders are the site owner's (app.identity)
+        c.put("/api/keeper/routines", json={"enabled": False})  # daily check-ins have their own tests (test_routines)
         c.sent = sent  # type: ignore[attr-defined]
         yield c
 
