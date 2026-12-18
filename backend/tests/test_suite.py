@@ -232,6 +232,39 @@ def test_codelens_chunk_cap_is_configurable(monkeypatch):
         assert max_chunks() == MAX_CHUNKS == 300
 
 
+def test_codelens_stops_indexing_at_the_monthly_limit(app_client, monkeypatch):
+    import datetime as dt
+
+    from app.products.codelens import MONTHLY_INDEXES, monthly_indexes
+
+    c = app_client
+    svc = c.app.state.suite.code
+    month = dt.datetime.now(dt.UTC).strftime("%Y-%m")
+    monkeypatch.setenv("CODELENS_MONTHLY_INDEXES", "2")
+    bad = parse_sse(c.post("/api/code/repos", json={"url": "https://evil.example/x/y"}).text)
+    assert bad[-1][0] == "error" and svc.db.get("usage", month) is None  # a rejected URL uses nothing up
+    for name in ("one", "two"):
+        events = parse_sse(c.post("/api/code/repos", json={"url": f"https://github.com/acme/{name}"}).text)
+        assert events[-1][0] == "done"
+    assert svc.db.get("usage", month)["indexes"] == 2
+    events = parse_sse(c.post("/api/code/repos", json={"url": "https://github.com/acme/three"}).text)
+    assert events[-1][0] == "error" and "this month's limit of 2" in events[-1][1]["message"]
+    assert not [e for e, _ in events if e == "stage"]  # refused before downloading anything
+    assert svc.db.get("usage", month)["indexes"] == 2
+    monkeypatch.setenv("CODELENS_MONTHLY_INDEXES", "3")
+    assert parse_sse(c.post("/api/code/repos", json={"url": "https://github.com/acme/three"}).text)[-1][0] == "done"
+    for bad_value, expected in (("", MONTHLY_INDEXES), ("many", MONTHLY_INDEXES), ("-1", MONTHLY_INDEXES), ("0", 0)):
+        monkeypatch.setenv("CODELENS_MONTHLY_INDEXES", bad_value)
+        assert monthly_indexes() == expected
+    assert MONTHLY_INDEXES == 60
+    # a new month starts from zero
+    svc.db.put("usage", {"indexes": 99}, id=month)
+    next_month = dt.datetime.now(dt.UTC).replace(day=1) + dt.timedelta(days=32)
+    monkeypatch.setenv("CODELENS_MONTHLY_INDEXES", "1")
+    svc.month_left(next_month, count=True)
+    assert svc.db.get("usage", next_month.strftime("%Y-%m"))["indexes"] == 1
+
+
 def test_codelens_deletes_indexes_not_opened_for_30_days(app_client):
     import datetime as dt
 
