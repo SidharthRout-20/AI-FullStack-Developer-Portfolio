@@ -516,6 +516,7 @@ const PLAN_ROWS = [
   ['Places the map and Wikidata couldn’t confirm', (m) => rate(m.unverified_rate)],
   ['Plans with a stop inside another', (m) => rate(m.nested_plans)],
   ['Feasible schedules', (m) => rate(m.feasible)],
+  ['Days with lunch and dinner', (m) => rate(m.meals_covered)],
   ['Estimate within budget', (m) => rate(m.within_budget)],
   ['Impossible budget flagged', (m) => rate(m.too_small_budget_flagged)],
   ['Itinerary ready p50 / p95', (m) => `${m.plan_p50_s ?? '—'} s / ${m.plan_p95_s ?? '—'} s`],

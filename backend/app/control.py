@@ -195,13 +195,14 @@ class SwitchableLLM:
     """A ChatLLM that follows the control room. Speech and photos stay on the free router (text only here)."""
 
     def __init__(self, base: Any, control: Control, settings: Any, task: str = "app.unspecified",
-                 claude_factory: Callable[[Any], Any] | None = None) -> None:  # fmt: skip
+                 claude_factory: Callable[[Any], Any] | None = None,
+                 lean_factory: Callable[[Any], Any] | None = None) -> None:  # fmt: skip
         self.base, self.control, self.settings, self.task = base, control, settings, task
-        self._claude_factory = claude_factory
-        self._claude: dict[tuple[str, str], Any] = {}
+        self._claude_factory, self._lean_factory = claude_factory, lean_factory
+        self._claude: dict[tuple[str, str, bool], Any] = {}
 
     def for_task(self, task: str) -> SwitchableLLM:
-        twin = SwitchableLLM(self.base, self.control, self.settings, task, self._claude_factory)
+        twin = SwitchableLLM(self.base, self.control, self.settings, task, self._claude_factory, self._lean_factory)
         twin._claude = self._claude
         return twin
 
@@ -218,10 +219,16 @@ class SwitchableLLM:
         if self.control.spend()["usd"] >= ai.monthly_budget_usd:
             self.control.record(budget_fallback=True)
             return None
-        key = (ai.claude_model, ai.claude_effort)
+        # Safarnaama on Haiku at low effort: thinking off, no SDK retries (a failure falls back to the free tier), as
+        # the standalone Safarnaama calls it; about half the cost per trip of thinking on (its eval, 10 Dec 2026).
+        lean = product_of(self.task) == "safarnaama" and ai.claude_model == LEAN_MODEL and ai.claude_effort == "low"
+        key = (ai.claude_model, ai.claude_effort, lean)
         if key not in self._claude:
             try:
-                factory = self._claude_factory or _claude_factory
+                if lean:
+                    factory = self._lean_factory or self._claude_factory or _lean_claude_factory
+                else:
+                    factory = self._claude_factory or _claude_factory
                 self._claude[key] = factory(self.settings.model_copy(update={"claude_model": ai.claude_model,
                                                                              "claude_effort": ai.claude_effort}))  # fmt: skip
             except Exception as exc:  # noqa: BLE001 - no key / SDK missing: stay on the free tier
@@ -284,6 +291,16 @@ def _claude_factory(settings: Any) -> Any:
     from appcore.llm.chat import ClaudeLLM
 
     return ClaudeLLM(settings)
+
+
+LEAN_MODEL = "claude-haiku-5-5"
+
+
+def _lean_claude_factory(settings: Any) -> Any:
+    """Safarnaama's own Haiku client (safarnama.paid.LeanClaude): low effort, thinking off, 45 s, no retries."""
+    from safarnama.paid import LeanClaude
+
+    return LeanClaude(settings)
 
 
 # ── Pausing a product ────────────────────────────────────────────────────────

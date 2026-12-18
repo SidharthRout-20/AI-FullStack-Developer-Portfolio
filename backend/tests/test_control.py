@@ -209,3 +209,39 @@ def test_the_receipt_reader_stays_on_groq_behind_the_switch(settings, tmp_path):
     svc = TripService(DocStore(tmp_path / "trips.sqlite3", None), lambda: switch)
     out = asyncio.run(svc.scan_receipt(b"fake-jpeg", "image/jpeg"))
     assert seen == ["tripweaver.receipt"] and out["draft"]["amount"] == 120 and out["model"] == "qwen"
+
+
+def test_safarnaama_on_haiku_uses_its_lean_client_and_nothing_else_does(settings):
+    """Haiku at low effort for Safarnaama: the lean client (thinking off, no retries), as the standalone app; Tara keeps
+    the usual client, and so does Safarnaama when the owner raises the effort."""
+    made = []
+
+    class Lean(_Claude):
+        def __init__(self, settings):
+            super().__init__(settings)
+            made.append("lean")
+
+    _Claude.calls, _Claude.fail = 0, False
+    cfg = ControlConfig.model_validate(_cfg(provider="anthropic", paid_for=["safarnaama", "tara"]))
+    s = settings.model_copy(update={"anthropic_api_key": SecretStr("sk-test-not-real")})
+    control = Control(s)
+    control.save(cfg)
+    llm = SwitchableLLM(_Free(), control, s, claude_factory=_Claude, lean_factory=Lean)
+    ask = lambda task: asyncio.run(llm.for_task(task).complete("s", [{"role": "user", "content": "hi"}]))  # noqa: E731
+    assert ask("tripweaver.plan") == "paid:claude-haiku-5-5" and made == ["lean"]
+    assert ask("tripweaver.guide") == "paid:claude-haiku-5-5" and made == ["lean"]  # one client, reused
+    assert ask("keeper.chat") == "paid:claude-haiku-5-5" and made == ["lean"]  # Tara: the usual client
+    control.save(
+        ControlConfig.model_validate(_cfg(provider="anthropic", claude_effort="high", paid_for=["safarnaama"]))
+    )
+    assert ask("tripweaver.plan") == "paid:claude-haiku-5-5" and made == ["lean"]  # higher effort: the usual client
+
+
+def test_the_lean_client_is_safarnaamas_own_haiku_with_thinking_off(settings):
+    from app.control import _lean_claude_factory
+
+    s = settings.model_copy(update={"anthropic_api_key": SecretStr("sk-test-not-real")})
+    client = _lean_claude_factory(s)
+    params = client._params("sys", [{"role": "user", "content": "hi"}], short=False)
+    assert params["model"] == "claude-haiku-5-5" and params["thinking"] == {"type": "disabled"}
+    assert params["output_config"] == {"effort": "low"} and client._client.max_retries == 0
