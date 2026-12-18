@@ -30,3 +30,5 @@ psycopg[binary]==3.3.2
 truststore==0.10.5
 # Sign-in: checks Neon Auth tokens (Ed25519) against the project's public keys
 pynacl==1.6.2
+# Tara's own phone notifications (Web Push with VAPID keys): free, no app store
+pywebpush==2.0.3

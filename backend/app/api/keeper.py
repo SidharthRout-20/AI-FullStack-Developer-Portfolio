@@ -7,6 +7,8 @@ import base64
 import binascii
 import datetime as dt
 import html
+import json
+import re
 import secrets
 from typing import Annotated, Any, Literal
 
@@ -15,9 +17,10 @@ from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.identity import account, browser, tenant
-from app.keeper import reminders, schedule
+from app.keeper import reminders, routines, schedule, webpush
 from app.keeper.models import KINDS, AgendaItem, Entry, EntryIn, EntryPatch, ScanResult
 from app.keeper.reminders import ReminderSettings
+from app.keeper.routines import RoutineSettings
 from app.keeper.service import KeeperService
 from app.keeper.store import OWNER
 from appcore.guardrails import normalize
@@ -155,6 +158,8 @@ async def keeper_status(keeper: Keeper) -> dict[str, Any]:
 async def command(request: Request, body: CommandIn, keeper: Keeper, now: Now) -> dict[str, Any]:
     if body.photo_id and keeper.store.photo(body.photo_id) is None:
         raise HTTPException(404, "Photo not found.")
+    if OWNER.get() == "owner" and not body.photo_id and (said := keeper.checkin(body.text, now)):
+        return _checkin_out(said)  # "had dinner", "not yet", "walked": the daily check-ins (app.keeper.routines)
     history = [t.model_dump() for t in body.history]
     prefs = body.prefs.model_dump() if body.prefs else None
     state = await keeper.agent.run(
@@ -178,6 +183,11 @@ async def command(request: Request, body: CommandIn, keeper: Keeper, now: Now) -
         out["brief"] = brief
         out["reply"] = brief["text"]
     return out
+
+
+def _checkin_out(reply: str) -> dict[str, Any]:
+    return {"reply": reply, "action": "checkin", "kind": None, "routed_by": "rules", "entries": [],
+            "trace": [{"node": "checkin", "ms": 0, "detail": "daily check-in reply"}]}  # fmt: skip
 
 
 @router.get("/entries", response_model=list[Entry])
@@ -470,3 +480,159 @@ def act(
     if request.method == "POST":  # ntfy action buttons
         return Response(f'{{"message": "{message}"}}', status_code=code, media_type="application/json")
     return Response(_ACT_PAGE.format(message=html.escape(message)), status_code=code, media_type="text/html")
+
+
+@actions_router.api_route("/checkin", methods=["GET", "POST"])
+@limiter.limit("30/minute")
+def checkin_act(
+    request: Request,
+    a: Annotated[Literal["done", "later", "skip", "walked"], Query()],
+    t: Annotated[str, Query(min_length=10, max_length=400)],
+) -> Response:
+    """One-tap replies on a check-in notification ("Had it", "Not yet", "Skip today", "Walked")."""
+    reply = get_keeper(request).checkin_act(t, a)
+    message, code = (reply, 200) if reply else ("This link has expired or is invalid.", 410)
+    if request.method == "POST":  # ntfy action buttons and Tara's own notification buttons
+        return Response(json.dumps({"message": message}), status_code=code, media_type="application/json")
+    return Response(_ACT_PAGE.format(message=html.escape(message)), status_code=code, media_type="text/html")
+
+
+# ── Siri, the Shortcuts app and Tara's own notifications (owner only) ────────────────────────────────────────────
+# "Hey Siri, Tara" runs an iOS Shortcut that sends what you said here and speaks the answer (docs/TARA_IPHONE.md).
+GOODBYE = re.compile(
+    r"^\s*(stop|cancel|never ?mind|nothing|no(pe)?|no thanks?( you)?|that'?s (all|it)( for now)?|"
+    r"(ok(ay)?,? )?thanks?( you)?(,? that'?s (all|it))?|bye|goodbye|good night|see you|i'?m done)[.!\s]*$",
+    re.I,
+)
+SIRI_HISTORY_TTL = dt.timedelta(minutes=10)  # follow-ups within this window keep the conversation's context
+
+
+class SiriIn(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    text: str = Field("", max_length=600)
+    steps: int | None = Field(None, ge=0, le=200_000)  # today's count, if the Shortcut read it from Apple Health
+
+
+class SiriOut(BaseModel):
+    speak: str
+    listen: bool  # keep the conversation going (the Shortcut asks for the next thing)
+    open_url: str = ""  # tel:, sms:, mailto: or https: for the phone to open
+    timer_minutes: int = 0  # start a timer on the phone (Shortcuts "Start Timer")
+    then: Literal["listen", "stop"] = "stop"  # `listen` as text: simpler to test in a Shortcut's If block
+
+
+def _siri_history(keeper: KeeperService, now: dt.datetime) -> list[dict[str, str]]:
+    try:
+        saved = json.loads(keeper.store.get_meta("siri_history") or "{}")
+        at = dt.datetime.fromisoformat(saved.get("at", ""))
+    except ValueError:
+        return []
+    return saved.get("turns", [])[-8:] if now - at <= SIRI_HISTORY_TTL else []
+
+
+def _save_siri_history(keeper: KeeperService, now: dt.datetime, turns: list[dict[str, str]]) -> None:
+    keeper.store.set_meta("siri_history", json.dumps({"at": now.isoformat(), "turns": turns[-8:]}))
+
+
+@router.post("/siri", response_model=SiriOut, dependencies=[Depends(owner_only)])
+@limiter.limit("30/minute")
+async def siri(request: Request, body: SiriIn, keeper: Keeper) -> dict[str, Any]:
+    out = await _siri(body, keeper)
+    return {**out, "then": "listen" if out.get("listen") else "stop"}
+
+
+async def _siri(body: SiriIn, keeper: KeeperService) -> dict[str, Any]:
+    now = schedule.local_now(keeper.offset())  # the phone's Shortcut sends no offset: use the one Tara last saw
+    if body.steps is not None:
+        keeper.record_steps(body.steps, now)
+    text = normalize(body.text).strip()
+    if not text:
+        return {"speak": "I'm listening. What do you need?", "listen": True}
+    if GOODBYE.match(text):
+        _save_siri_history(keeper, now, [])
+        return {"speak": "Okay. I'm here when you need me.", "listen": False}
+    history = _siri_history(keeper, now)
+    out: dict[str, Any] = {"listen": True}
+    if said := keeper.checkin(text, now):
+        out["speak"] = said
+    else:
+        state = await keeper.agent.run(text, now, None, None, None, history, None)
+        out["speak"] = state["reply"]
+        if state["command"].action == "brief":
+            out["speak"] = (await keeper.brief(now))["text"]
+        action = state.get("client_action") or {}
+        if action.get("type") == "timer":
+            out["timer_minutes"] = max(1, round(int(action.get("seconds") or 60) / 60))
+        elif isinstance(action.get("url"), str):
+            url = action["url"]
+            if url.startswith("/"):  # this site's own pages
+                url = f"{keeper.settings.site_url.rstrip('/')}{url}" if keeper.settings.site_url else ""
+            if url:
+                out["open_url"] = url
+                out["listen"] = False  # the phone is about to switch apps
+    _save_siri_history(keeper, now, [*history, {"role": "user", "text": text[:700]},
+                                     {"role": "assistant", "text": out["speak"][:700]}])  # fmt: skip
+    return out
+
+
+class StepsIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    steps: int = Field(ge=0, le=200_000)
+
+
+@router.post("/health/steps", dependencies=[Depends(owner_only)])
+def post_steps(body: StepsIn, keeper: Keeper) -> dict[str, Any]:
+    """Today's step count from the phone (an iOS Shortcut reading Apple Health; see docs/TARA_IPHONE.md)."""
+    now = schedule.local_now(keeper.offset())
+    hint = keeper.record_steps(body.steps, now)
+    return {"steps": body.steps, "goal": keeper.routine_settings().step_goal, "message": hint}
+
+
+@router.get("/routines", response_model=RoutineSettings)
+def get_routines(keeper: Keeper) -> RoutineSettings:
+    return keeper.routine_settings()
+
+
+@router.put("/routines", response_model=RoutineSettings, dependencies=[Depends(owner_only)])
+def put_routines(body: RoutineSettings, keeper: Keeper) -> RoutineSettings:
+    return keeper.save_routine_settings(body)
+
+
+@router.get("/today/checkins")
+def today_checkins(keeper: Keeper, now: Now) -> dict[str, Any]:
+    """Where today's check-ins stand (meals, walks, steps), for the app's Today screen."""
+    state = keeper.day_state(now.date())
+    s = keeper.routine_settings()
+    return {"state": state, "goal": s.step_goal, "summary": routines.walk_hint(state, s)}
+
+
+@router.get("/push/key")
+def push_key(keeper: Keeper) -> dict[str, Any]:
+    return {"key": keeper.settings.vapid_public_key if keeper.push_ready else None,
+            "devices": len(keeper.push_devices()) if OWNER.get() == "owner" else 0}  # fmt: skip
+
+
+@router.post("/push/subscribe", dependencies=[Depends(owner_only)])
+def push_subscribe(body: webpush.Subscription, keeper: Keeper) -> dict[str, int]:
+    if not keeper.push_ready:
+        raise HTTPException(503, "Tara's notifications aren't set up on the server yet (VAPID keys).")
+    return {"devices": keeper.add_push_device(body)}
+
+
+class PushOff(BaseModel):
+    endpoint: str = Field(min_length=20, max_length=1000)
+
+
+@router.post("/push/unsubscribe", dependencies=[Depends(owner_only)])
+def push_unsubscribe(body: PushOff, keeper: Keeper) -> dict[str, int]:
+    keeper.remove_push_device(body.endpoint)
+    return {"devices": len(keeper.push_devices())}
+
+
+@router.post("/push/test", dependencies=[Depends(owner_only)])
+@limiter.limit("5/minute")
+async def push_test(request: Request, keeper: Keeper) -> dict[str, bool]:
+    ok = await keeper._deliver_push("Tara", "Notifications from Tara will arrive like this.")  # noqa: SLF001
+    if not ok:
+        raise HTTPException(422, "No device accepted it. Turn on Tara's notifications on your phone first.")
+    return {"sent": True}

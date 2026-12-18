@@ -102,6 +102,13 @@ export const keeperApi = {
     return call('/reminders/settings', { method: 'PUT', body: JSON.stringify(body) })
   },
   testReminder: () => post('/reminders/test'),
+  // Daily check-ins and Tara's own notifications (Web Push)
+  routines: () => call('/routines'),
+  saveRoutines: (s) => call('/routines', { method: 'PUT', body: JSON.stringify(s) }),
+  todayCheckins: () => call('/today/checkins'),
+  pushKey: () => call('/push/key'),
+  pushSubscribe: (sub) => post('/push/subscribe', sub),
+  pushTest: () => post('/push/test'),
   /** Just signed in: move what this browser saved into the account (so it follows you to every device). */
   claim: () => post('/claim'),
   /** Photos go through fetch (not <img src>) so the access-key header is sent; returns an object URL. */
