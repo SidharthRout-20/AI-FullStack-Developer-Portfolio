@@ -464,3 +464,33 @@ html { scroll-behavior: smooth; }
 /* Product tiles' "try it" badge: the label spins around the arrow (src/site/ProductIndex.jsx). */
 .cursor-ring { animation: tara-spin 7s linear infinite; }
 [data-lite] .cursor-ring { animation: none; }
+
+/* Touch screens: the product header's controls (All products, Sign in, Off the clock / Studio, Light · Auto · Dark) are
+   28-38 px. Each gets a 44 px-tall touch area without changing how it looks (the header is 56 px). Sideways they reach
+   only 2 px, so a tap never lands on a neighbour; the three theme buttons touch, so only the outer edges reach out.
+   Anything inside the Sign-in panel is left as it is. A mouse never sees any of this. */
+@media (pointer: coarse) {
+  .ui-shell-header :is(a[href], button):not([role='radio'], .absolute, .fixed, .absolute *, .fixed *, [role='dialog'] *) {
+    position: relative;
+  }
+  .ui-shell-header :is(a[href], button):not([role='radio'], .absolute, .fixed, .absolute *, .fixed *, [role='dialog'] *)::before {
+    content: '';
+    position: absolute;
+    left: -2px;
+    right: -2px;
+    top: 50%;
+    height: max(100%, 44px);
+    transform: translateY(-50%);
+  }
+  .ui-shell-header .theme-seg [role='radio']::before {
+    content: '';
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: 50%;
+    height: 44px;
+    transform: translateY(-50%);
+  }
+  .ui-shell-header .theme-seg [role='radio']:first-of-type::before { left: -2px; }
+  .ui-shell-header .theme-seg [role='radio']:last-of-type::before { right: -2px; }
+}
